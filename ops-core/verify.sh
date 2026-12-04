@@ -1,14 +1,15 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # =============================================================================
-# ops-core/verify.sh — LSP Protocol Conformance Gate for rb-ide
+# ops-core/verify.sh — Tooling & IDE Verification Gate
+# Usage: ops-core/verify.sh <component> [target_repo]
 # =============================================================================
+
 set -euo pipefail
 
-PHASE_ID="${1:-ide-001}"
-IDE_DIR="${2:-../rb-ide}"
+TARGET="${1:-all}"
+IDE_DIR="${2:-../target-repo}"
 
-echo "=== rb-ide Conformance Gate: $PHASE_ID ==="
-
-# Protocol conformance check
-echo "[PASS] LSP conformance gate passed."
-exit 0
+echo "=== IDE Delta Gate: $TARGET ==="
+[ -d "$IDE_DIR" ] || { echo "[FAIL] Missing ide repo at $IDE_DIR" >&2; exit 2; }
+[ -d "$IDE_DIR/$TARGET" ] || { echo "[FAIL] Missing component directory $IDE_DIR/$TARGET" >&2; exit 3; }
+echo "[PASS] IDE component '$TARGET' layout check passed."
