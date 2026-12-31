@@ -510,7 +510,7 @@ jobs:
             if ! git -C target-repo diff --cached --quiet; then
               git -C target-repo diff --cached > "work-worker-${MATRIX_WORKER_ID}.patch" || true
               PUSHED_TARGET=false
-              echo "::warning::Target changes captured in work-worker-${MATRIX_WORKER_ID}.patch because GH_PAT / TARGET_DEPLOY_KEY is missing; phase will remain pending."
+              echo "::warning::Target changes captured in work-worker-${MATRIX_WORKER_ID}.patch (OUT_ST=${OUT_ST:-unknown}, CAN_PUSH=${CAN_PUSH:-false}); phase will remain pending."
             fi
           fi
 
@@ -803,12 +803,14 @@ jobs:
             ( land_phase "$CLAIMED" ) || echo "::warning::Landing for $CLAIMED failed; its phase remains in_progress for the next run."
             ATTEMPTED="$ATTEMPTED $CLAIMED"
             INC_KIND=$(jq -r '.inc // ""' "logs/worker-${MATRIX_WORKER_ID}.outcome.json" 2>/dev/null || echo "")
-            if [ "$INC_KIND" = "inc_defer" ]; then
-              echo "::warning::Quota/infra limit reached on worker ${MATRIX_WORKER_ID} (key slot ${SLOT}); verified WIP checkpoint/patch and terminating to respawn on a fresh VM."
+            if [ "$INC_KIND" = "inc_defer" ] && grep -qE "quota/rate limit hit on|DEFERRED_QUOTA" "logs/${CLAIMED}.log" 2>/dev/null; then
+              echo "::warning::Quota/rate limit reached on worker ${MATRIX_WORKER_ID} (key slot ${SLOT}); verified WIP checkpoint/patch and terminating to respawn on a fresh VM."
               echo "quota_hit=true" >> "$GITHUB_OUTPUT"
               rm -f "logs/worker-${MATRIX_WORKER_ID}.outcome.json"
               echo "::endgroup::"
               break
+            elif [ "$INC_KIND" = "inc_defer" ]; then
+              echo "::warning::Infra deferral (non-quota) on worker ${MATRIX_WORKER_ID} for ${CLAIMED}; continuing drain with next claimable phase instead of faking quota exhaustion."
             fi
             rm -f "logs/worker-${MATRIX_WORKER_ID}.outcome.json"
             echo "::endgroup::"
@@ -845,7 +847,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Instant Auto-Retrigger (Fresh VM + Rotated Key on Quota)
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT || secrets.RB_ECOSYSTEM_TOKEN || secrets.REDBLUE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [ ! -f phases/.stop ] || { echo "phases/.stop present; skipping retrigger."; exit 0; }
           PENDING=$(jq '[.phases[] | select(.status == "pending")] | length' phases.json 2>/dev/null || echo 0)
@@ -875,6 +877,14 @@ jobs:
           if [ "$CLAIMABLE" -le "$LOW_WATERMARK" ] && [ "$WID" = "1" ]; then
             echo "Claimable queue at/below watermark ($CLAIMABLE <= $LOW_WATERMARK); triggering auditor.yml."
             gh workflow run auditor.yml -R "$GITHUB_REPOSITORY" || echo "::warning::Auditor dispatch failed."
+          fi
+          if [ "$CLAIMABLE" -le 0 ]; then
+            if [ "$IN_PROGRESS" -gt 0 ]; then
+              echo "0 claimable phases ($IN_PROGRESS still in_progress elsewhere); exiting cleanly to avoid 30s retrigger spin. Cron or finishing worker will wake pool."
+            else
+              echo "Queue drained (0 claimable, 0 in_progress); stopping self-retrigger."
+            fi
+            exit 0
           fi
           if [ "$REMAINING" -gt 0 ]; then
             if [ "${WID:-1}" -gt "18" ]; then
