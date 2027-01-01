@@ -1,45 +1,66 @@
 {
   "project": "rb-ide",
   "target": "authorss81/rb-ide",
-  "locked": true,
+  "locked": false,
   "lock_reason": "Milestone 1.5 lock active. Initiated once rb-pkg manifest stabilizes and rb-apps ships first 3 dogfooding apps.",
-  "pending": 5,
-  "completed": 0,
+  "pending": 3,
+  "completed": 1,
   "phases": [
     {
       "id": "ide-001",
       "component": "rb-lsp",
       "title": "LSP 3.17 JSON-RPC daemon: initialize, shutdown, textDocument/didOpen, didChange",
       "status": "pending",
-      "timeout_min": 120
+      "timeout_min": 120,
+      "attempts": 5,
+      "deferred_attempts": 2333,
+      "reopened_count": 0
     },
     {
       "id": "ide-002",
       "component": "rb-lsp-diag",
       "title": "Compiler error mapping to LSP PublishDiagnostics with range underline and remedy tips",
       "status": "pending",
-      "timeout_min": 120
+      "timeout_min": 120,
+      "attempts": 2,
+      "deferred_attempts": 88,
+      "reopened_count": 0,
+      "goal": "Requeued after retirement. Work only inside src/rb-lsp-diag/: read src/ and tests/, then WRITE code. Add at least one new edge-case/failure test per public function that tests/ does not already cover, and fix src/ so all tests (old and new) pass. Original goal: Compiler error mapping to LSP PublishDiagnostics with range underline and remedy tips",
+      "requeued_at": "2026-12-30T01:47:43Z"
     },
     {
       "id": "ide-003",
       "component": "textmate",
       "title": "Redblue TextMate grammar: English keyword highlighting, string interpolation, comments",
       "status": "pending",
-      "timeout_min": 90
+      "timeout_min": 90,
+      "attempts": 8,
+      "deferred_attempts": 1782,
+      "reopened_count": 0
     },
     {
       "id": "ide-004",
       "component": "vscode-client",
       "title": "VS Code extension client: server lifecycle management, auto-formatting on save",
-      "status": "pending",
-      "timeout_min": 120
+      "status": "in_progress",
+      "timeout_min": 120,
+      "attempts": 2,
+      "deferred_attempts": 1504,
+      "reopened_count": 0,
+      "claimed_by": "worker-3",
+      "claimed_at": "2026-12-31T01:51:54Z"
     },
     {
       "id": "ide-005",
       "component": "tree-sitter-redblue",
       "title": "Tree-sitter Redblue grammar and parser bindings for syntax tree queries",
-      "status": "pending",
-      "timeout_min": 120
+      "status": "completed",
+      "timeout_min": 120,
+      "attempts": 0,
+      "deferred_attempts": 16,
+      "reopened_count": 0,
+      "goal": "Requeued after retirement. Work only inside src/tree-sitter-redblue/: read src/ and tests/, then WRITE code. Add at least one new edge-case/failure test per public function that tests/ does not already cover, and fix src/ so all tests (old and new) pass. Original goal: Tree-sitter Redblue grammar and parser bindings for syntax tree queries",
+      "requeued_at": "2026-12-29T14:58:57Z"
     }
   ]
 }
