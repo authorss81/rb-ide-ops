@@ -31,13 +31,11 @@
       "id": "ide-003",
       "component": "textmate",
       "title": "Redblue TextMate grammar: English keyword highlighting, string interpolation, comments",
-      "status": "in_progress",
+      "status": "needs_human",
       "timeout_min": 90,
-      "attempts": 8,
+      "attempts": 9,
       "deferred_attempts": 1782,
-      "reopened_count": 0,
-      "claimed_by": "worker-1",
-      "claimed_at": "2027-01-01T02:23:11Z"
+      "reopened_count": 0
     },
     {
       "id": "ide-004",
