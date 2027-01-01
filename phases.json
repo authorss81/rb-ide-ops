@@ -2,7 +2,7 @@
   "project": "authorss81",
   "target": "authorss81/rb-ide",
   "locked": false,
-  "pending": 3,
+  "pending": 2,
   "completed": 1,
   "phases": [
     {
@@ -31,11 +31,13 @@
       "id": "ide-003",
       "component": "textmate",
       "title": "Redblue TextMate grammar: English keyword highlighting, string interpolation, comments",
-      "status": "pending",
+      "status": "in_progress",
       "timeout_min": 90,
       "attempts": 8,
       "deferred_attempts": 1782,
-      "reopened_count": 0
+      "reopened_count": 0,
+      "claimed_by": "worker-1",
+      "claimed_at": "2027-01-01T02:23:11Z"
     },
     {
       "id": "ide-004",
