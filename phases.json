@@ -2,7 +2,7 @@
   "project": "authorss81",
   "target": "authorss81/rb-ide",
   "locked": false,
-  "pending": 1,
+  "pending": 2,
   "completed": 1,
   "phases": [
     {
@@ -48,14 +48,12 @@
       "id": "ide-004",
       "component": "vscode-client",
       "title": "VS Code extension client: server lifecycle management, auto-formatting on save",
-      "status": "in_progress",
+      "status": "pending",
       "timeout_min": 120,
       "attempts": 2,
-      "deferred_attempts": 0,
+      "deferred_attempts": 1,
       "reopened_count": 0,
-      "goal": "Work inside vscode-client/ at REPO ROOT (NOT src/vscode-client/). Scaffold a working VS Code extension (package.json, src/extension.ts, language-configuration.json, README.md) wiring rb lsp server lifecycle, .rbl/.redblue/.rb activation, TextMate grammar contribution, and format-on-save.",
-      "claimed_by": "worker-4",
-      "claimed_at": "2027-01-01T17:50:43Z"
+      "goal": "Work inside vscode-client/ at REPO ROOT (NOT src/vscode-client/). Scaffold a working VS Code extension (package.json, src/extension.ts, language-configuration.json, README.md) wiring rb lsp server lifecycle, .rbl/.redblue/.rb activation, TextMate grammar contribution, and format-on-save."
     },
     {
       "id": "ide-005",
