@@ -2,7 +2,7 @@
   "project": "authorss81",
   "target": "authorss81/rb-ide",
   "locked": false,
-  "pending": 2,
+  "pending": 1,
   "completed": 1,
   "phases": [
     {
@@ -22,13 +22,15 @@
       "id": "ide-002",
       "component": "rb-lsp-diag",
       "title": "Compiler error mapping to LSP PublishDiagnostics with range underline and remedy tips",
-      "status": "pending",
+      "status": "in_progress",
       "timeout_min": 120,
       "attempts": 4,
       "deferred_attempts": 113,
       "reopened_count": 0,
       "goal": "Work inside rb-lsp-diag/ at REPO ROOT (NOT src/rb-lsp-diag/ \u2014 no src/ dir exists!). Map compiler errors to LSP PublishDiagnostics JSON with accurate range underline and remedy tips, plus unit tests in tests/rb_lsp_diag_test.rbl.",
-      "requeued_at": "2026-12-30T01:47:43Z"
+      "requeued_at": "2026-12-30T01:47:43Z",
+      "claimed_by": "worker-1",
+      "claimed_at": "2027-01-01T21:48:14Z"
     },
     {
       "id": "ide-003",
