@@ -1,8 +1,7 @@
 {
-  "project": "rb-ide",
+  "project": "authorss81",
   "target": "authorss81/rb-ide",
   "locked": false,
-  "lock_reason": "Milestone 1.5 lock active. Initiated once rb-pkg manifest stabilizes and rb-apps ships first 3 dogfooding apps.",
   "pending": 3,
   "completed": 1,
   "phases": [

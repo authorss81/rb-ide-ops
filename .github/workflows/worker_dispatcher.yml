@@ -10,7 +10,7 @@ on:
   repository_dispatch:
     types: [worker_tick]
   schedule:
-    - cron: '50 4 * * *'
+    - cron: '15 * * * *'
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   dispatch:
-    name: Dispatch Independent Worker Workflows (<= 18)
+    name: Dispatch Independent Worker Workflows (<= 4)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Clean Orphans (when 0 workers running) & Dispatch 1..18
+      - name: Clean Orphans (when 0 workers running) & Dispatch 1..4
         run: |
           if [ -f phases/.stop ]; then
             STOP_EXPIRED=$(python3 - <<'PY'
@@ -84,7 +84,7 @@ jobs:
           fi
           PENDING=$(jq '[.phases[] | select(.status == "pending")] | length' phases.json 2>/dev/null || echo 0)
           [ "${PENDING:-0}" -gt 0 ] || { echo "No pending phases."; exit 0; }
-          NEEDED=18
+          NEEDED=4
           [ "$PENDING" -lt "$NEEDED" ] && NEEDED="$PENDING"
           OK_CNT=0
           FAIL_CNT=0

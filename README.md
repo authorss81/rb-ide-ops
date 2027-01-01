@@ -1,6 +1,6 @@
-# rbl-ide/ops
+# authorss81/rb-ide-ops
 
-Autonomous orchestrator for [`rbl-ide/ide`](https://github.com/rbl-ide/ide) (Tooling & IDE Integrations (4-Worker Track)).
+Autonomous orchestrator for [`authorss81/rb-ide`](https://github.com/authorss81/rb-ide) (Tooling & IDE Integrations (4-Worker Fallback on authorss81)).
 
 ## Workflows
 - `.github/workflows/worker.yml`: Up to 18 parallel OpenCode workers (2 reserved CI slots), executing `ops-core/dispatch.sh`.
