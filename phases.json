@@ -2,7 +2,7 @@
   "project": "authorss81",
   "target": "authorss81/rb-ide",
   "locked": false,
-  "pending": 0,
+  "pending": 1,
   "completed": 1,
   "phases": [
     {
@@ -21,15 +21,13 @@
       "id": "ide-002",
       "component": "rb-lsp-diag",
       "title": "Compiler error mapping to LSP PublishDiagnostics with range underline and remedy tips",
-      "status": "in_progress",
+      "status": "pending",
       "timeout_min": 120,
       "attempts": 4,
-      "deferred_attempts": 101,
+      "deferred_attempts": 102,
       "reopened_count": 0,
       "goal": "Requeued after retirement. Work only inside src/rb-lsp-diag/: read src/ and tests/, then WRITE code. Add at least one new edge-case/failure test per public function that tests/ does not already cover, and fix src/ so all tests (old and new) pass. Original goal: Compiler error mapping to LSP PublishDiagnostics with range underline and remedy tips",
-      "requeued_at": "2026-12-30T01:47:43Z",
-      "claimed_by": "worker-1",
-      "claimed_at": "2027-01-01T14:48:05Z"
+      "requeued_at": "2026-12-30T01:47:43Z"
     },
     {
       "id": "ide-003",
