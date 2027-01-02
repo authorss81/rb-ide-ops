@@ -1,0 +1,25 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: source list element mutation and bounds are isolated"
+    import TreeSitterRedblue
+    set raw to [97, 195, 169]
+    set src to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 1),
+        TreeSitterRedblue.node(1, "e", yes, 1, 3)
+    ], raw)
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+    set raw to [255]
+    expect src.source at 0 to be 97
+    expect src.source at 1 to be 195
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+    set bad to TreeSitterRedblue.tree_with_source([
+        TreeSitterRedblue.node(0, "a", yes, 0, 1)
+    ], [195, 169])
+    expect TreeSitterRedblue.tree_valid(bad) to be no
+    set whole to TreeSitterRedblue.tree_with_source([
+        TreeSitterRedblue.node(0, "e", yes, 0, 2)
+    ], [195, 169])
+    expect TreeSitterRedblue.tree_valid(whole) to be yes
+end
+

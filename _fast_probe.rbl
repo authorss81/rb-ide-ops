@@ -1,0 +1,17 @@
+import rb_lsp as Lsp
+import rb_lsp_test as T
+let st = T.t_init_state()
+let o = Lsp.handle_json(st, T.t_open_msg("file:///workspace/fp.rbl", "redblue", 1, "a"))
+expect Lsp.lookup_document(o.state, "file:///workspace/fp.rbl").text to be "a"
+let tam = o.state
+set tam.validation_token to "rb-lsp-tok-v5-forged.0000000000000000000000000000000000000000000000000000000000000000"
+expect Lsp.lookup_document(tam, "file:///workspace/fp.rbl") is nothing to be yes
+let tam2 = o.state
+set tam2.validation_nonce to "forged"
+expect Lsp.lookup_document(tam2, "file:///workspace/fp.rbl") is nothing to be yes
+let b1 = Lsp.handle_json(st, T.t_open_msg("file:///workspace/b.rbl", "redblue", 1, "same"))
+let b2 = Lsp.handle_json(st, T.t_open_msg("file:///workspace/b.rbl", "redblue", 1, "same"))
+let sw = b1.state
+set sw.validation_token to b2.state.validation_token
+expect Lsp.lookup_document(sw, "file:///workspace/b.rbl") is nothing to be yes
+say "FAST PROBE OK"

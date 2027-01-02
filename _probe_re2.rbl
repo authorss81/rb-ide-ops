@@ -1,0 +1,28 @@
+to main()
+  try
+    say regex.find("abc\"def", "\\\\|\"")
+  catch e
+    say "no regex.find: " + e
+  end
+  try
+    say regex.find_from("abc\\def\"ghi", "\\\\|\"", 3)
+  catch e
+    say "no regex.find_from: " + e
+  end
+  try
+    say text.index_of_from("abc\"def", "\"", 2)
+  catch e
+    say "no text.index_of_from: " + e
+  end
+  try
+    say regex.captures("abc\"def", "\"")
+  catch e
+    say "no regex.captures: " + e
+  end
+  try
+    say regex.is_match("deadbeef", "\\A(?:[0-7][0-9a-f])*\\z")
+  catch e
+    say "err2: " + e
+  end
+end
+main()

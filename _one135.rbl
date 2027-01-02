@@ -1,0 +1,52 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: query work budget bounds aggregate evaluation across tree nodes"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.query_work_limit() to be 12000
+    set level to []
+    set i to 0
+    while i < 512
+        append("level", TreeSitterRedblue.any_pattern())
+        set i to i + 1
+    end
+    while length(level) > 1
+        set next_level to []
+        set k to 0
+        while k < length(level)
+            append("next_level", TreeSitterRedblue.both_pattern(level[k], level[k + 1]))
+            set k to k + 2
+        end
+        set level to next_level
+    end
+    set wide_both to level[0]
+    expect TreeSitterRedblue.pattern_valid(wide_both) to be yes
+    set sample to TreeSitterRedblue.node(0, "call", yes, 0, 1)
+    expect TreeSitterRedblue.matches(wide_both, sample) to be yes
+    set nodes to []
+    set j to 0
+    while j < 20
+        append("nodes", TreeSitterRedblue.node(j, "call", yes, j, j + 1))
+        set j to j + 1
+    end
+    set big_tree to TreeSitterRedblue.tree(nodes, text.pad("", 20, "a"))
+    expect TreeSitterRedblue.tree_valid(big_tree) to be yes
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.query(wide_both, big_tree)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+    set caught_captures to no
+    try
+        set ignored_captures to TreeSitterRedblue.captures(wide_both, big_tree)
+    catch error
+        set caught_captures to yes
+    end
+    expect caught_captures to be yes
+    // all_spans_valid actually runs query matching within the same work
+    // budget, so a pattern rejected by query also fails all_spans_valid.
+    expect TreeSitterRedblue.all_spans_valid(wide_both, big_tree) to be no
+end
+

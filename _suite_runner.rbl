@@ -1,0 +1,5 @@
+import rb_lsp_test as T
+let ok = T.run_lsp_semantic_hardening_tests()
+say "sem_ok=" + to_text(ok)
+let ok2 = T.run_lsp_tests()
+say "suite_ok=" + to_text(ok2)

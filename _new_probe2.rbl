@@ -1,0 +1,13 @@
+import rb_lsp as Lsp
+import rb_lsp_test as T
+let st = T.t_init_state()
+let l = Lsp.handle_json(st, T.t_open_msg("file:///workspace/Straße.rbl", "redblue", 1, "lower"))
+expect l.response is nothing to be yes
+let u = Lsp.handle_json(l.state, T.t_open_msg("FILE://LOCALHOST/workspace/STRASSE.rbl", "redblue", 1, "upper"))
+expect u.response is nothing to be yes
+expect length of u.state.documents to be 2
+expect u.state.documents[0].uri is not u.state.documents[1].uri to be yes
+expect Lsp.lookup_document(u.state, "file:///workspace/Straße.rbl").text to be "lower"
+expect Lsp.lookup_document(u.state, "file:///workspace/STRASSE.rbl").text to be "upper"
+expect Lsp.lookup_document(u.state, "file:///workspace/strasse.rbl") is nothing to be yes
+say "CASEFOLD OK"

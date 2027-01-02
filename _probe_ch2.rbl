@@ -1,0 +1,40 @@
+to make_s(n)
+  let o = ""
+  let b = "a"
+  let k = n
+  while k > 0
+    if (k - math.floor(k / 2) * 2) is 1 then
+      set o to o + b
+    end
+    set k to math.floor(k / 2)
+    if k > 0 then
+      set b to b + b
+    end
+  end
+  give o
+end
+to main()
+  let a = [1, 2]
+  say push(a, 3)
+  say a
+  let s = make_s(524288)
+  let chs = []
+  let i = 0
+  while i < 30
+    append("chs", channel.create(1))
+    set i to i + 1
+  end
+  let j = 0
+  while j < 30
+    let c = chs[j]
+    try
+      channel.send(c, s)
+      say "filled slot " + to_text(j) + " (" + to_text((j+1)*524288) + " bytes buffered)"
+    catch e
+      say "failed at slot " + to_text(j) + ": " + to_text(e)
+      set j to 100
+    end
+    set j to j + 1
+  end
+end
+main()

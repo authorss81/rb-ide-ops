@@ -1,0 +1,12 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: oversized tree is rejected"
+    import TreeSitterRedblue
+    set nodes to []
+    for each i from 0 to 10000
+        append("nodes", TreeSitterRedblue.node(i, "x", yes, i, i))
+    end
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree(nodes)) to be no
+end
+

@@ -1,0 +1,36 @@
+import rb_lsp_internal as Core
+
+to rep(s, n)
+  let out = ""
+  let blk = s
+  let k = n
+  while k > 0
+    if (k - math.floor(k / 2) * 2) is 1 then
+      set out to out + blk
+    end
+    set k to math.floor(k / 2)
+    if k > 0 then
+      set blk to blk + blk
+    end
+  end
+  give out
+end
+
+let st = Core.new_state()
+let r1 = Core.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+set st to r1.state
+set st to Core.handle_json(st, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").state
+let big = "[{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/rollback.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"rollback\"}}}"
+let bid = rep("i", 60000)
+let bi = 0
+while bi < 20
+  set big to big + ",{\"jsonrpc\":\"2.0\",\"id\":\"" + bid + to_text(bi) + "\",\"method\":\"unknown\"}"
+  set bi to bi + 1
+end
+set big to big + "]"
+let parsed = Core.json_parse(big)
+say "parsed=" + to_text(parsed is not nothing)
+let r = Core.handle_json(st, parsed)
+say "resp-bytes=" + to_text(length of bytes.from_text(r.response))
+say "kind=" + Core.json_parse(r.response).kind
+say "head=" + text.slice(r.response, 0, 120)

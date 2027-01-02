@@ -1,0 +1,16 @@
+to main()
+  let d = {text: "a", uri: "u"}
+  let docs = [d]
+  let s = {documents: docs, x: 1}
+  let s2 = s
+  set s2.x to 2
+  say "after set s2.x: s.x=" + to_text(s.x) + " s2.x=" + to_text(s2.x)
+  set d.text to "mutated"
+  say "after set d.text: s.documents[0].text=" + s.documents[0].text + " d.text=" + d.text
+  let docs2 = [d]
+  say "docs is docs2 (same content?): " + to_text(docs is docs2)
+  say "{a:1} is {a:1}: " + to_text({a: 1} is {a: 1})
+  say "docs[0] is d: " + to_text(docs[0] is d)
+  let t0 = time.now()
+end
+main()

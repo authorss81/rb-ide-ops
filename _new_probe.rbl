@@ -1,0 +1,85 @@
+import rb_lsp as Lsp
+import rb_lsp_test as T
+let s = T.t_init_state()
+let b = Lsp.handle_json(s, T.t_open_msg("file:///workspace/baseline.rbl", "redblue", 7, "baseline"))
+expect b.response is nothing to be yes
+expect length of b.state.documents to be 1
+let nfc = "file:///workspace/café.rbl"
+let nfd = "file:///workspace/café.rbl"
+let nfc_pct = "file:///workspace/caf%C3%A9.rbl"
+let o = Lsp.handle_json(b.state, T.t_open_msg(nfc, "redblue", 1, "nfc"))
+expect o.response is nothing to be yes
+expect length of o.state.documents to be 2
+expect Lsp.lookup_document(o.state, nfc) is not nothing to be yes
+expect Lsp.lookup_document(o.state, nfd) is not nothing to be yes
+expect Lsp.lookup_document(o.state, nfc_pct) is not nothing to be yes
+let tok = o.state.validation_token
+let o2 = Lsp.handle_json(o.state, T.t_open_msg(nfd, "redblue", 2, "nfd"))
+expect o2.response is nothing to be yes
+expect length of o2.state.documents to be 2
+expect o2.state.validation_token is tok to be yes
+expect Lsp.lookup_document(o2.state, nfc).text to be "nfc"
+expect Lsp.lookup_document(o2.state, nfc).version to be 1
+expect Lsp.lookup_document(o2.state, nfc).uri to be nfc_pct
+expect Lsp.lookup_document(o2.state, nfd).uri to be nfc_pct
+let o3 = Lsp.handle_json(o2.state, T.t_change_full_msg(nfd, 2, "nfd-change"))
+expect length of o3.state.documents to be 2
+expect Lsp.lookup_document(o3.state, nfc).text to be "nfd-change"
+expect Lsp.lookup_document(o3.state, nfc).version to be 2
+expect Lsp.lookup_document(o3.state, nfc_pct).uri to be nfc_pct
+let p = Lsp.handle_json(b.state, T.t_open_msg("file:///workspace/%61.rbl", "redblue", 1, "pct"))
+expect p.response is nothing to be yes
+expect Lsp.lookup_document(p.state, "file:///workspace/a.rbl").text to be "pct"
+expect Lsp.lookup_document(p.state, "file:///workspace/A.rbl") is nothing to be yes
+let h = Lsp.handle_json(b.state, T.t_open_msg("FILE://LOCALHOST/workspace/Host.rbl", "redblue", 1, "host"))
+expect h.response is nothing to be yes
+expect h.state.documents[1].uri to be "file:///workspace/Host.rbl"
+let h2 = Lsp.handle_json(h.state, T.t_change_full_msg("file://localhost/workspace/Host.rbl", 2, "host2"))
+expect length of h2.state.documents to be 2
+expect Lsp.lookup_document(h2.state, "file:///workspace/Host.rbl").text to be "host2"
+expect Lsp.lookup_document(h2.state, "file:///workspace/host.rbl") is nothing to be yes
+files.append("/tmp/opencode/new_probe.log", "URI OK\n")
+// NUL escaped test
+let nulmsg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/\\u0000.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}"
+let nres = Lsp.handle_json(b.state, nulmsg)
+expect nres.response is nothing to be yes
+expect nres.state.validation_token is b.state.validation_token to be yes
+expect length of nres.state.documents to be 1
+files.append("/tmp/opencode/new_probe.log", "NUL OK\n")
+// Stream contract
+let fr = Lsp.encode_frame(T.t_open_msg("file:///workspace/contract.rbl", "redblue", 1, "ok"))
+let sr = Lsp.handle_stream(T.t_init_state(), fr + "Content-Length: 20\r\n\r\n{")
+expect sr.status to be "partial"
+expect sr.consumed to be length of bytes.from_text(fr)
+expect sr.state_mutated to be yes
+expect Lsp.lookup_document(sr.state, "file:///workspace/contract.rbl").text to be "ok"
+let rej = Lsp.handle_stream(T.t_init_state(), "Content-Length: nope\r\n\r\n{}")
+expect rej.status to be "error"
+expect rej.consumed to be length of bytes.from_text("Content-Length: nope\r\n\r\n{}")
+expect rej.state_mutated to be no
+expect length of rej.state.documents to be 0
+let mixed_str = fr + "Content-Length: nope\r\n\r\n{}"
+let mixed = Lsp.handle_stream(T.t_init_state(), mixed_str)
+expect mixed.status to be "error"
+expect mixed.state_mutated to be yes
+expect mixed.consumed to be length of bytes.from_text(mixed_str)
+expect length of mixed.state.documents to be 1
+expect Lsp.lookup_document(mixed.state, "file:///workspace/contract.rbl").text to be "ok"
+let frres = Lsp.handle_frame(T.t_init_state(), fr)
+expect frres.status to be "complete"
+expect frres.state_mutated to be yes
+files.append("/tmp/opencode/new_probe.log", "STREAM OK\n")
+// Nonce binding
+let nb = T.t_init_state()
+let na = Lsp.handle_json(nb, T.t_open_msg("file:///workspace/nonce.rbl", "redblue", 1, "same"))
+let na2 = Lsp.handle_json(nb, T.t_open_msg("file:///workspace/nonce.rbl", "redblue", 1, "same"))
+expect na.state.validation_token is not na2.state.validation_token to be yes
+expect na.state.validation_nonce is not na2.state.validation_nonce to be yes
+let sw = na.state
+set sw.validation_token to na2.state.validation_token
+expect Lsp.lookup_document(sw, "file:///workspace/nonce.rbl") is nothing to be yes
+let nt = na.state
+set nt.validation_nonce to na2.state.validation_nonce
+expect Lsp.lookup_document(nt, "file:///workspace/nonce.rbl") is nothing to be yes
+files.append("/tmp/opencode/new_probe.log", "NONCE OK\n")
+say "ALL NEW OK"

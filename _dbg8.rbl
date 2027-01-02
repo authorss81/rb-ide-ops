@@ -1,0 +1,15 @@
+import rb_lsp as Lsp
+
+let t_ready_res = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+say "init"
+let t_bad_ids = ["true", "{}", "[]", "1.5", "9007199254740992"]
+for each t_bid_lit in t_bad_ids
+  let t_bid_res = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":" + t_bid_lit + ",\"method\":\"shutdown\"}")
+  say "res"
+  say t_bid_res.response is nothing
+  if t_bid_res.response is not nothing then
+    let o = Lsp.json_parse(t_bid_res.response)
+    say o is nothing
+  end
+end
+say "done"

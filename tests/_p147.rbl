@@ -1,0 +1,24 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: max-size tree with max-length kinds validates linearly without per-byte text scans"
+    import TreeSitterRedblue
+    set kind_256 to ""
+    set k to 0
+    while k < 256
+        set kind_256 to kind_256 + "a"
+        set k to k + 1
+    end
+    expect TreeSitterRedblue.kind_valid(kind_256) to be yes
+    set many to []
+    set i to 0
+    while i < 2000
+        append("many", TreeSitterRedblue.node(i, kind_256, yes, i, i + 1))
+        set i to i + 1
+    end
+    set big_tree to TreeSitterRedblue.tree(many, text.pad("", 2000, "a"))
+    expect TreeSitterRedblue.tree_valid(big_tree) to be yes
+    set p to TreeSitterRedblue.both_pattern(TreeSitterRedblue.named_pattern(kind_256), TreeSitterRedblue.any_pattern())
+    expect length(TreeSitterRedblue.query(p, big_tree)) to be 2000
+end
+

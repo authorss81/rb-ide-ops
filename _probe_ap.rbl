@@ -1,0 +1,16 @@
+module apm
+to t()
+  let a = [1]
+  append("a", 2)
+  give a
+end
+export t
+end
+import apm as APM
+to append(n, v)
+  say "SPOOFED APPEND CALLED"
+end
+to main()
+  say APM.t()
+end
+main()

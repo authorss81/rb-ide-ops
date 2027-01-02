@@ -1,0 +1,13 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: finite integer boundary values are enforced consistently"
+    import TreeSitterRedblue
+    set max_off to 2147483647
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(max_off, "x", yes, max_off, max_off)) to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(max_off + 1, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", yes, 0, max_off + 1)) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, max_off, max_off)) to be yes
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, max_off, max_off + 1)) to be no
+end
+

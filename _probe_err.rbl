@@ -1,0 +1,25 @@
+to main()
+  try
+    let x = list.push([1], 2)
+  catch e
+    say "e=" + to_text(e) + " json=" + json.stringify(e) + " type=" + type_of(e)
+  end
+  try
+    list.range(3)
+  catch e
+    say "list.range: " + json.stringify(e)
+  end
+  try
+    list.map([1], 1)
+  catch e
+    say "list.map: " + json.stringify(e)
+  end
+  let d = collections.deque([])
+  say "deque json=" + json.stringify(d) + " keys=" + to_text(keys(d))
+  try
+    say "range(3)=" + to_text(range(3))
+  catch e
+    say "range err: " + json.stringify(e)
+  end
+end
+main()

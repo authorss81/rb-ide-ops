@@ -1,0 +1,50 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: internal guard and evaluation seams are not public API"
+    import TreeSitterRedblue
+    set private_names to [
+        "finite_numeric_guard_ok", "numeric_limit_guard_ok",
+        "byte_self_equal_guard_ok", "byte_range_guard_ok",
+        "eval_pattern_unchecked", "eval_pattern_prevalidated",
+        "eval_pattern_core", "eval_pattern_loop",
+        "tree_valid_impl", "query_validated_impl", "query_validated"
+    ]
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set p to TreeSitterRedblue.any_pattern()
+    // Public validators reject the same adversarial values end to end.
+    expect TreeSitterRedblue.whole_nonnegative(1e308) to be no
+    expect TreeSitterRedblue.whole_nonnegative(yes) to be no
+    expect TreeSitterRedblue.whole_nonnegative("65") to be no
+    expect TreeSitterRedblue.byte_value_valid(1e308) to be no
+    expect TreeSitterRedblue.byte_value_valid(-1) to be no
+    expect TreeSitterRedblue.byte_value_valid(256) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([1e308]) to be no
+    expect TreeSitterRedblue.bytes_equal([1e308], [1e308]) to be no
+    expect TreeSitterRedblue.validate_source([65, 1e308]).ok to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], [65, 1e308])) to be no
+    // Internal stages remain module-private and are not callable trust boundaries.
+    expect length(private_names) to be 11
+    set caught_impl to no
+    try
+        set ignored_impl to TreeSitterRedblue.tree_valid_impl({nodes: [n]}, {})
+    catch error
+        set caught_impl to yes
+    end
+    expect caught_impl to be yes
+    set caught_eval to no
+    try
+        set ignored_eval to TreeSitterRedblue.eval_pattern_unchecked(p, n)
+    catch error
+        set caught_eval to yes
+    end
+    expect caught_eval to be yes
+    set caught_guard to no
+    try
+        set ignored_guard to TreeSitterRedblue.finite_numeric_guard_ok(yes, yes, yes, yes)
+    catch error
+        set caught_guard to yes
+    end
+    expect caught_guard to be yes
+end
+

@@ -1,0 +1,50 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: query work precheck boundary uses 2*S conservative bound"
+    import TreeSitterRedblue
+    // Build balanced width-64 composite pattern: 127 expanded nodes.
+    set level to []
+    set i to 0
+    while i < 64
+        append("level", TreeSitterRedblue.any_pattern())
+        set i to i + 1
+    end
+    while length(level) > 1
+        set next_level to []
+        set k to 0
+        while k < length(level)
+            append("next_level", TreeSitterRedblue.both_pattern(level[k], level[k + 1]))
+            set k to k + 2
+        end
+        set level to next_level
+    end
+    set width64_pattern to level[0]
+    expect TreeSitterRedblue.pattern_valid(width64_pattern) to be yes
+    set nodes63 to []
+    set j to 0
+    while j < 63
+        append("nodes63", TreeSitterRedblue.node(j, "call", yes, j, j + 1))
+        set j to j + 1
+    end
+    set tree63 to TreeSitterRedblue.tree(nodes63, text.pad("", 63, "a"))
+    expect TreeSitterRedblue.tree_valid(tree63) to be yes
+    // 2*127*63 = 16002 <= 12000 + 64*63 = 16032: precheck passes.
+    expect length(TreeSitterRedblue.query(width64_pattern, tree63)) to be 63
+    set nodes64 to []
+    set j to 0
+    while j < 64
+        append("nodes64", TreeSitterRedblue.node(j, "call", yes, j, j + 1))
+        set j to j + 1
+    end
+    set tree64 to TreeSitterRedblue.tree(nodes64, text.pad("", 64, "a"))
+    expect TreeSitterRedblue.tree_valid(tree64) to be yes
+    // 2*127*64 = 16256 > 12000 + 64*64 = 16096: precheck rejects before eval.
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.query(width64_pattern, tree64)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+end

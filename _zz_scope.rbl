@@ -1,0 +1,10 @@
+to plain_callee(v)
+  let n = 64
+  give v
+end
+to test_same()
+  let n = 123
+  let r = plain_callee(5)
+  give n
+end
+say "same name plain_callee: " + to_text(test_same())

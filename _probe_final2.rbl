@@ -1,0 +1,36 @@
+import rb_lsp as Lsp
+
+to rep(s, n)
+  let out = ""
+  let blk = s
+  let k = n
+  while k > 0
+    if (k - math.floor(k / 2) * 2) is 1 then
+      set out to out + blk
+    end
+    set k to math.floor(k / 2)
+    if k > 0 then
+      set blk to blk + blk
+    end
+  end
+  give out
+end
+
+to run(idlen, count)
+  let st = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}").state
+  set st to Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").state
+  let big = "[{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/rollback.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"rollback\"}}}"
+  let bid = rep("i", idlen)
+  let bi = 0
+  while bi < count
+    set big to big + ",{\"jsonrpc\":\"2.0\",\"id\":\"" + bid + to_text(bi) + "\",\"method\":\"unknown\"}"
+    set bi to bi + 1
+  end
+  set big to big + "]"
+  let r = Lsp.handle_json(st, big)
+  say "idlen=" + to_text(idlen) + " count=" + to_text(count) + " in=" + to_text(length of bytes.from_text(big)) + " resp=" + to_text(length of bytes.from_text(r.response)) + " kind=" + Lsp.json_parse(r.response).kind + " head=" + text.slice(r.response, 0, 120)
+end
+
+run(500, 20)
+run(1000, 20)
+run(60000, 20)

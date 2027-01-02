@@ -1,0 +1,23 @@
+to main()
+  let pat = "\\A((?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*)(\"|\\z)"
+  say pat
+  say regex.match("abc\"def", pat)
+  say regex.match("abc", pat)
+  say regex.match("a\\n\\u0041b\"x", pat)
+  say regex.match("\\uD83D\\uDE00\"", pat)
+  say regex.match("a\\q\"x", pat)
+  say regex.match("a\nb\"x", pat)
+  say regex.match("\"x", pat)
+  say regex.match("a\\", pat)
+  let big = "m"
+  let i = 0
+  while i < 20
+    set big to big + big
+    set i to i + 1
+  end
+  let t0 = time.now()
+  let m = regex.match(big + "\\u0041" + big + "\"", pat)
+  let t1 = time.now()
+  say "m finish=" + to_text(m.finish) + " last=" + text.slice(m.text, length of m.text - 1, 1) + " dt_ns=" + to_text(t1.nanoseconds - t0.nanoseconds + (t1.seconds - t0.seconds)*1000000000)
+end
+main()

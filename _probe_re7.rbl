@@ -1,0 +1,14 @@
+to main()
+  let p1 = "\\\\u[0-9a-fA-F]{4}"
+  say p1
+  say regex.is_match("\\u0041", p1)
+  say regex.match("\\u0041", p1)
+  say regex.match("\\u0041", "\\\\(?:u[0-9a-fA-F]{4})")
+  say regex.match("\\u0041", "\\\\u[0-9a-fA-F]{4}")
+  let pat = "\\A((?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*)(\"|$)"
+  say pat
+  say regex.match("\\u0041", pat)
+  say regex.match("a\\u0041b\"x", pat)
+  say regex.match("a\\nb\"x", pat)
+end
+main()

@@ -1,0 +1,8 @@
+to main()
+  say regex.match("é\"x", "\"")
+  say regex.is_match("é", "[\\x00-\\x1f]")
+  let s = "a" + "é"
+  say length of s
+  say length of bytes.from_text(s)
+end
+main()

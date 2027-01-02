@@ -1,0 +1,54 @@
+import rb_lsp as Lsp
+let init = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}").state
+let open1 = Lsp.handle_json(init, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///r32.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"abc\"}}}")
+expect open1.response is nothing to be yes
+let st = open1.state
+expect Lsp.rb_state_boundary_info(st).ok to be yes
+let forged_legacy = {initialized: st.initialized, shutdown: st.shutdown, exited: st.exited, documents: [{uri: "file:///r32.rbl", language_id: "bad lang", version: 1, text: "abc"}], total_bytes: 3, total_uri_bytes: Lsp.rb_text_utf8_byte_len("file:///r32.rbl"), boundary_validated: yes, validation_generation: st.validation_generation, validation_token: st.validation_token}
+expect Lsp.rb_state_boundary_info(forged_legacy).ok to be no
+let forged_full = {initialized: st.initialized, shutdown: st.shutdown, exited: st.exited, documents: [{uri: "file:///r32.rbl", language_id: "redblue", version: 1, text: "xyz"}], total_bytes: 3, total_uri_bytes: Lsp.rb_text_utf8_byte_len("file:///r32.rbl"), boundary_validated: yes, validation_generation: st.validation_generation, validation_token: st.validation_token, validation_docs_digest: st.validation_docs_digest}
+expect Lsp.rb_state_boundary_scan_v1(forged_full).ok to be no
+let fo = Lsp.handle_json(forged_full, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///r32b.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"z\"}}}")
+expect fo.response is not nothing to be yes
+let emptyobj = {kind: "object", b: no, n: 0, s: "", xs: [], fs: []}
+expect Lsp.rb_open_document(forged_full, emptyobj).ok to be no
+expect Lsp.rb_change_document_message(forged_full, emptyobj).ok to be no
+expect Lsp.rb_close_document_message(forged_full, emptyobj).ok to be no
+
+print "P2"
+expect Lsp.rb_unicode_version_v1() to be "16.0.0"
+expect Lsp.rb_unicode_casefold("ı") is "ı" to be yes
+expect Lsp.rb_unicode_casefold("İ") is "i" + bytes_text([204, 135]) to be yes
+expect Lsp.rb_unicode_casefold("ß") is "ss" to be yes
+expect Lsp.rb_unicode_casefold("ﬃ") is "ffi" to be yes
+expect Lsp.rb_unicode_casefold("Σςσ") is "σσσ" to be yes
+expect Lsp.rb_unicode_casefold("K") is "k" to be yes
+let dotless = Lsp.rb_uri_canonical("file:///C:/ı.rbl")
+let ascii_i = Lsp.rb_uri_canonical("file:///C:/i.rbl")
+expect dotless.ok to be yes
+expect ascii_i.ok to be yes
+expect dotless.value is ascii_i.value to be no
+let dotted = Lsp.rb_uri_canonical("file:///C:/İ.rbl")
+expect dotted.ok to be yes
+expect dotted.value is ascii_i.value to be no
+let lig = Lsp.rb_uri_canonical("file:///C:/ﬃ.rbl")
+let ffi = Lsp.rb_uri_canonical("file:///C:/ffi.rbl")
+expect lig.ok to be yes
+expect lig.value is ffi.value to be yes
+let sharp = Lsp.rb_uri_canonical("file:///C:/ß.rbl")
+let ss = Lsp.rb_uri_canonical("file:///C:/ss.rbl")
+expect sharp.ok to be yes
+expect sharp.value is ss.value to be yes
+let nfc = Lsp.rb_uri_canonical("file:///C:/caf" + bytes_text([195, 169]) + ".rbl")
+let nfd = Lsp.rb_uri_canonical("file:///C:/cafe" + bytes_text([204, 129]) + ".rbl")
+let pct = Lsp.rb_uri_canonical("file:///C:/caf%C3%A9.rbl")
+let nfdpct = Lsp.rb_uri_canonical("file:///C:/cafe%CC%81.rbl")
+let pctlow = Lsp.rb_uri_canonical("file:///C:/caf%c3%a9.rbl")
+expect nfc.ok to be yes
+expect nfc.value is nfd.value to be yes
+expect nfc.value is pct.value to be yes
+expect nfc.value is nfdpct.value to be yes
+expect pctlow.ok to be yes
+expect pctlow.value is nfc.value to be yes
+print "P3"
+print "NEW_TESTS_PASS"

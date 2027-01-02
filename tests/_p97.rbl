@@ -1,0 +1,24 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: non-record node entries fail validation and queries catchably"
+    import TreeSitterRedblue
+    set bad_nodes to [
+        TreeSitterRedblue.tree([7]),
+        TreeSitterRedblue.tree([{}]),
+        TreeSitterRedblue.tree([nothing]),
+        TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "ok", yes, 0, 1), 3])
+    ]
+    for each bad_tree in bad_nodes
+        expect TreeSitterRedblue.tree_valid(bad_tree) to be no
+        expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), bad_tree) to be no
+        set caught to no
+        try
+            set ignored to TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), bad_tree)
+        catch error
+            set caught to yes
+        end
+        expect caught to be yes
+    end
+end
+

@@ -1,0 +1,32 @@
+to f_let(v)
+  let n = 10
+  give v
+end
+to f_set_param(n)
+  set n to 20
+  give n
+end
+to f_set_undecl(v)
+  set n to 30
+  give v
+end
+to f_param_set_after(n)
+  set n to n + 1
+  give n
+end
+let n = 1
+let a = f_let(0)
+say "after f_let n=" + to_text(n)
+set n to 2
+let b = f_set_param(5)
+say "after f_set_param n=" + to_text(n)
+let c = f_set_undecl(0)
+say "after f_set_undecl n=" + to_text(n)
+to t2()
+  let n = 100
+  let b = f_set_param(5)
+  say "in t2 after f_set_param n=" + to_text(n)
+  let c = f_param_set_after(n)
+  say "in t2 after f_param_set_after n=" + to_text(n)
+end
+t2()

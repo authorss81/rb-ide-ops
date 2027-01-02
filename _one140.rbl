@@ -1,0 +1,28 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exact source byte boundaries including four-byte UTF-8 expansion"
+    import TreeSitterRedblue
+    set limit to TreeSitterRedblue.source_byte_limit()
+    set ascii_max to "a"
+    while length(ascii_max) < limit
+        set ascii_max to ascii_max + ascii_max
+    end
+    expect length(ascii_max) to be limit
+    expect TreeSitterRedblue.validate_source(ascii_max).ok to be yes
+    expect TreeSitterRedblue.validate_source(ascii_max + "a").ok to be no
+    expect TreeSitterRedblue.utf8_valid_bytes(bytes.from_text(ascii_max)) to be yes
+    // 262144 four-byte scalars = exactly 1048576 bytes; one more scalar rejects.
+    set emoji_text to "😀"
+    while length(emoji_text) < 262144
+        set emoji_text to emoji_text + emoji_text
+    end
+    expect length(emoji_text) to be 262144
+    set exact_emoji_info to TreeSitterRedblue.validate_source(emoji_text)
+    expect exact_emoji_info.ok to be yes
+    expect exact_emoji_info.length to be limit
+    expect TreeSitterRedblue.validate_source(emoji_text + "😀").ok to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "😀", yes, 0, limit)], emoji_text)) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "😀", yes, 0, limit + 4)], emoji_text + "😀")) to be no
+end
+

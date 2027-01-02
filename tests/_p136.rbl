@@ -1,0 +1,54 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: non-finite construction is refused and extreme finite guards are exercised"
+    import TreeSitterRedblue
+    set nan_caught to no
+    try
+        set ignored_nan to 0 / 0
+    catch error
+        set nan_caught to yes
+    end
+    expect nan_caught to be yes
+    set inf_caught to no
+    try
+        set ignored_inf to 1 / 0
+    catch error
+        set inf_caught to yes
+    end
+    expect inf_caught to be yes
+    set overflow_caught to no
+    try
+        set ignored_overflow to 1e308 * 10
+    catch error
+        set overflow_caught to yes
+    end
+    expect overflow_caught to be yes
+    set pow_caught to no
+    try
+        set ignored_pow to math.pow(10, 309)
+    catch error
+        set pow_caught to yes
+    end
+    expect pow_caught to be yes
+    set sqrt_caught to no
+    try
+        set ignored_sqrt to math.sqrt(-1)
+    catch error
+        set sqrt_caught to yes
+    end
+    expect sqrt_caught to be yes
+    // Maximal representable magnitudes exercise the finite/range guards without
+    // relying on non-finite values being constructible in this runtime.
+    expect TreeSitterRedblue.whole_nonnegative(1e308) to be no
+    expect TreeSitterRedblue.whole_nonnegative(0 - 1e308) to be no
+    expect TreeSitterRedblue.whole_nonnegative(math.pow(10, 308)) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 0, 1e308)) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 1e308, 1e308)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(1e308, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1e308)])) to be no
+    set huge_median to math.median([1e308, 1e308])
+    expect TreeSitterRedblue.whole_nonnegative(huge_median) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 0, huge_median)) to be no
+end
+

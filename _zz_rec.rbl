@@ -1,0 +1,15 @@
+to rec(k)
+  let m = k * 10
+  if k <= 1 then
+    give m
+  end
+  let sub = rec(k - 1)
+  give m + sub
+end
+say "rec(3)=" + to_text(rec(3))
+to outer_test()
+  let m = 5
+  let z = rec(2)
+  give m
+end
+say "outer m=" + to_text(outer_test())

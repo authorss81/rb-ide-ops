@@ -1,0 +1,7 @@
+module _zz_m4
+to nonpriv_fn(v)
+  let n = 64
+  give v
+end
+export nonpriv_fn
+end

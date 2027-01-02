@@ -1,0 +1,61 @@
+ROUND=1
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const q = async (pattern, path, limit=300) => (await tools.grep({pattern, path, limit}));\nconst [defsInt, defsPub] = await Promise.all([\n  q(\"^(private )?to [a-zA-Z0-9_]+\\\\(\", \"rb-lsp/rb_lsp_internal.rbl\", 500),\n  q(\"^(private )?to [a-zA-Z0-9_]+\\\\(\", \"rb-lsp/rb_lsp.rbl\", 500),\n]);\nreturn JSON.stringify({\n  int: defsInt.map(x=>x.entry.line+\": \"+x.entry.text),\n  pub: defsPub.map(x=>x.entry.line+\": \"+x.entry.text)\n}).slice(0,30000);"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const r = await tools.grep({ pattern: \"^to |^private to \", path: \"rb-lsp/rb_lsp_internal.rbl\", limit: 500 });\nreturn JSON.stringify({first: r[0], len: r.length, titles: r.slice(0,15)}).slice(0,3000);"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const [ri,rp] = await Promise.all([\n tools.grep({pattern:\"^(private )?to \", path:\"rb-lsp/rb_lsp_internal.rbl\", limit:500}),\n tools.grep({pattern:\"^(private )?to |^export \", path:\"rb-lsp/rb_lsp.rbl\", limit:500}),\n]);\nconst names = a => a.map(x => x.entry ? (x.entry.line+\": \"+x.entry.text.trim()) : JSON.stringify(x));\nreturn JSON.stringify({int:names(ri), pub:names(rp)}).slice(0,60000);"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"function norm(r){\n  const arr = Array.isArray(r)? r : (r.items||r.results||[]);\n  return arr.map(x=>{const e=x.entry||x; return (e.line||x.line||\"?\")+\": \"+(e.text||x.text||\"\").trim();});\n}\nconst results = await Promise.allSettled([\n tools.grep({pattern:\"^(private )?to |^export \", path:\"rb-lsp/rb_lsp_internal.rbl\", limit:500}),\n tools.grep({pattern:\"^(private )?to |^export \", path:\"rb-lsp/rb_lsp.rbl\", limit:500}),\n]);\nreturn JSON.stringify({\n int: results[0].status===\"fulfilled\"?norm(results[0].value):results[0].reason,\n pub: results[1].status===\"fulfilled\"?norm(results[1].value):results[1].reason\n}).slice(0,60000);"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const reads = await Promise.allSettled([\n tools.read({path:\"rb-lsp/rb_lsp_internal.rbl\", offset:6970, limit:670}),\n tools.read({path:\"rb-lsp/rb_lsp_internal.rbl\", offset:9827, limit:240}),\n tools.read({path:\"rb-lsp/rb_lsp_internal.rbl\", offset:12298, limit:465}),\n tools.read({path:\"rb-lsp/rb_lsp_internal.rbl\", offset:15174, limit:780}),\n]);\nconst g = await tools.grep({pattern:\"skip|disabled|pending|xskip|not implemented|TODO|FIXME|always yes|no-op|noop\", path:\"rb-lsp/rb_lsp_test.rbl\", limit:100});\nreturn JSON.stringify({reads:reads.map(r=>r.status===\"fulfilled\"?r.value.content:r.reason), g: g.map(x=>{const e=x.entry||x; return (e.line||e.entry?.line)+\": \"+(e.text||e.entry?.text||\"\").trim();})}).slice(0,70000);"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"async function rd(o,l){const r=await tools.read({path:\"rb-lsp/rb_lsp_internal.rbl\",offset:o,limit:l}); return r.content;}\nconst parts={};\nparts.pos = await rd(8770,360);\nparts.edit = await rd(9827,340);\nparts.seg = await rd(6692,330);\nparts.restore = await rd(15452,120);\nparts.lookup = await rd(15760,80);\nconst gMethods = await tools.grep({pattern:\"workspace/symbol|textDocument/formatting|textDocument/diagnostic|rb_json_resync_warning_v1|didSave|rb_jarr\\\\(\\\\[\\\\]\\\\)|rb_json_response_checked\\\\(v50_reply_id, v50_ws_chk\", path:\"rb-lsp/rb_lsp_internal.rbl\", limit:100});\nconst gTest = await tools.grep({pattern:\"workspace/symbol|textDocument/formatting|textDocument/diagnostic|resync|didSave|run_lsp_tests|^to |^private to \", path:\"rb-lsp/rb_lsp_test.rbl\", limit:200});\nreturn JSON.stringify({\n pos:parts.pos, edit:parts.edit, seg:parts.seg, restore:parts.restore, lookup:parts.lookup,\n gMethods:gMethods.map(x=>{const e=x.entry||x;return (e.line||x.line)+\": \"+(e.text||\"\").trim();}),\n gTest:gTest.map(x=>{const e=x.entry||x;return (e.line||x.line)+\": \"+(e.text||\"\").trim();})\n}).slice(0,65000);"} 
+> reviewer · deepseek-v4.1-flash-free
+**Adversarial Review — `rb-lsp` (ide-001), round 1**
+
+- **[BLOCKER] `textDocument/formatting` is advertised but is a hardcoded no-op.** Server capability is advertised as `documentFormattingProvider: yes` in `rb-lsp/rb_lsp_internal.rbl:8791`, while the handler at `rb-lsp/rb_lsp_internal.rbl:12600-12613` ignores document content and always returns an empty edit list (`rb_jarr([])`, line 12613). Any malformed or unformatted `.rbl` silently “formats” to zero edits. Either implement a real bounded formatter or withdraw the capability and track missing compiler/formatter primitive as `[BLOCKED_BY_CORE]`.
+
+- **[BLOCKER] Pull diagnostics are advertised but always return an empty list.** Capability advertised at `rb-lsp/rb_lsp_internal.rbl:8792-8794`; handler at `rb-lsp/rb_lsp_internal.rbl:12501-12516` returns `{"kind":"full","items":[]}` unconditionally (empty `rb_jarr([])` at line 12511). No lexical/syntax/semantic diagnostic engine exists, so broken source produces zero diagnostics. Implement complete diagnostics or remove `diagnosticProvider` and file an explicit `[BLOCKED_BY_CORE]` ledger entry.
+
+- **[BLOCKER] `workspace/symbol` is stubbed and workspace lifecycle state is discarded.** Handler at `rb-lsp/rb_lsp_internal.rbl:12521-12544` validates a query then always returns `rb_jarr([])` at line 12544, ignoring all open documents and the query. `workspace/didChangeWorkspaceFolders` / `workspace/didChangeConfiguration` are also acknowledged and discarded (`rb-lsp/rb_lsp_internal.rbl:12511-12524`). This is a partial implementation with no workspace model/index. Implement bounded real symbol search or explicitly reject unsupported workspace features.
+
+- **[MAJOR] Invalid `didChange` notifications emit a response, violating JSON-RPC notification semantics.** In the `textDocument/didChange` branch, a rejected apply returns `{state: v50_state, response: rb_json_resync_warning_v1()}` at `rb-lsp/rb_lsp_internal.rbl:12720-12725` (call at line 12724). Notifications must never receive a response; emitting JSON on the reply channel can desynchronize clients/servers and enable response confusion. Fail closed silently or emit a properly framed server-initiated notification.
+
+- **[MAJOR] Over-broad Windows colon/ADS rule rejects valid POSIX `file:` URIs.** `rb_uri_segment_nested_bad_ex` rejects any colon inside a `file:` segment unless it is the drive-prefix segment, regardless of platform, at `rb-lsp/rb_lsp_internal.rbl:6803-6914`; this is applied by `rb_uri_canonical_bounded` at `rb-lsp/rb_lsp_internal.rbl:7099` and its segment validators. Legitimate POSIX paths such as `file:///tmp/a:b.rbl` are rejected. Scope Windows device/ADS checks to drive-qualified/Windows paths only and add positive POSIX colon-filename tests.
+
+- **[MAJOR] Feature tests only cover stub/empty outputs, not end-to-end correctness.** Existing method smoke tests around `rb-lsp/rb_lsp_test.rbl:4354-4379` do not assert non-empty, correct diagnostics/formatting/workspace symbols or malformed-source behavior. Add adversarial tests requiring real diagnostics on broken source, real formatting edits, workspace symbol results, and silence on invalid `didChange` notifications.
+
+- **[BLOCKED_BY_CORE] residual crypto dependency:** native CSPRNG/HMAC and nonblocking/preemption remain unavailable, documented in `rb-lsp/rb_lsp_internal.rbl:416`, `:601`, `:1485`, `:15677` (OOS-IDE-001-02 / OOS-IDE-001-04). Ensure the corresponding explicit ledger entries exist before claiming any production-ready posture; UUID-seeded MAC must remain fail-closed.
+
+NEEDS_MORE_SLICES: Replace the formatting, diagnostic, workspace/symbol and completion stubs with complete bounded implementations (or machine-readable unsupported-method/ledger behavior), fix notification response semantics, and scope URI colon/alias validation per-platform with adversarial end-to-end tests.
+
+VERDICT: NOT CLEAN
+timestamp=2027-01-02T18:27:17.619Z level=INFO run=a8692862 message="Sent HTTP response" http.span=164990 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2027-01-02T18:27:17.631Z level=INFO run=a8692862 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2027-01-02T18:27:17.631Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/.git/HEAD type=file http.span=165149 role=server
+timestamp=2027-01-02T18:27:17.637Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2027-01-02T18:27:17.637Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2027-01-02T18:27:17.637Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2027-01-02T18:27:17.637Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2027-01-02T18:27:17.637Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T18:27:17.637Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T18:27:17.638Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T18:27:17.638Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T18:27:17.638Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2027-01-02T18:27:17.638Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/AGENTS.md type=file role=server
+timestamp=2027-01-02T18:27:17.639Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2027-01-02T18:27:17.640Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2027-01-02T18:27:17.640Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2027-01-02T18:27:17.640Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2027-01-02T18:27:17.640Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/etc type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/ type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/home type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.657Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo type=entries http.span=165175 role=server
+timestamp=2027-01-02T18:27:17.658Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=165176 role=server
+timestamp=2027-01-02T18:27:17.658Z level=INFO run=a8692862 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=165176 role=server

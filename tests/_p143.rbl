@@ -1,0 +1,44 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exported helpers cap oversized byte lists and malformed numeric forms"
+    import TreeSitterRedblue
+    set limit to TreeSitterRedblue.source_byte_limit()
+    set exact_text to "a"
+    while length(exact_text) < limit
+        set exact_text to exact_text + exact_text
+    end
+    set exact_bytes to bytes.from_text(exact_text)
+    expect length(exact_bytes) to be limit
+    expect TreeSitterRedblue.utf8_valid_bytes(exact_bytes) to be yes
+    expect TreeSitterRedblue.bytes_equal(exact_bytes, exact_bytes) to be yes
+    set over_bytes to exact_bytes
+    append("over_bytes", 97)
+    expect length(over_bytes) to be limit + 1
+    expect TreeSitterRedblue.utf8_valid_bytes(over_bytes) to be no
+    expect TreeSitterRedblue.bytes_equal(over_bytes, over_bytes) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, over_bytes) to be no
+    expect TreeSitterRedblue.byte_boundary_at_offset(0, over_bytes) to be no
+    expect TreeSitterRedblue.validate_source(over_bytes).ok to be no
+    // Canonical number checks reject textual float/exponent/negative-zero
+    // spellings and non-finite/extreme finite values without early accepts.
+    expect TreeSitterRedblue.whole_nonnegative("1.0") to be no
+    expect TreeSitterRedblue.whole_nonnegative("-0.0") to be no
+    expect TreeSitterRedblue.whole_nonnegative("1e0") to be no
+    expect TreeSitterRedblue.whole_nonnegative("+1") to be no
+    expect TreeSitterRedblue.whole_nonnegative("") to be no
+    expect TreeSitterRedblue.whole_nonnegative(1.5) to be no
+    expect TreeSitterRedblue.whole_nonnegative(1e308) to be no
+    expect TreeSitterRedblue.whole_nonnegative(0 - 1e308) to be no
+    expect TreeSitterRedblue.whole_nonnegative(math.pow(10, 308)) to be no
+    expect TreeSitterRedblue.whole_nonnegative(0) to be yes
+    expect TreeSitterRedblue.whole_nonnegative(2147483647) to be yes
+    expect TreeSitterRedblue.whole_nonnegative(2147483648) to be no
+    // Known core blocker OOS-IDE-005-04 pins this runtime's documented
+    // canonical numeric policy: integral literals have no distinct float
+    // spelling, so 1.0/-0.0 are indistinguishable from canonical 1/0 and are
+    // accepted as canonical non-negative integers.
+    expect TreeSitterRedblue.whole_nonnegative(1.0) to be yes
+    expect TreeSitterRedblue.whole_nonnegative(0 - 0.0) to be yes
+end
+

@@ -1,0 +1,20 @@
+to f_let_n()
+  let n = 10
+  give n
+end
+to caller_param(n)
+  let r = f_let_n()
+  give n
+end
+say "caller_param(777)=" + to_text(caller_param(777))
+
+to f_set_only()
+  set m_var to 55
+  give m_var
+end
+to caller_let_m()
+  let m_var = 42
+  let r = f_set_only()
+  give m_var
+end
+say "caller_let_m=" + to_text(caller_let_m())

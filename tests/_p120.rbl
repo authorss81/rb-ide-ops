@@ -1,0 +1,24 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: direct predicate tests cover non-finite and malformed numeric classes"
+    import TreeSitterRedblue
+    // Always-run assertions (independent of whether division-by-zero throws).
+    expect TreeSitterRedblue.whole_nonnegative(0) to be yes
+    expect TreeSitterRedblue.whole_nonnegative(2147483647) to be yes
+    expect TreeSitterRedblue.whole_nonnegative(2147483648) to be no
+    expect TreeSitterRedblue.whole_nonnegative(-1) to be no
+    expect TreeSitterRedblue.whole_nonnegative(0.5) to be no
+    expect TreeSitterRedblue.whole_nonnegative(1e308) to be no
+    expect TreeSitterRedblue.whole_nonnegative("Infinity") to be no
+    expect TreeSitterRedblue.whole_nonnegative("NaN") to be no
+    expect TreeSitterRedblue.whole_nonnegative(yes) to be no
+    expect TreeSitterRedblue.whole_nonnegative(no) to be no
+    expect TreeSitterRedblue.whole_nonnegative([]) to be no
+    expect TreeSitterRedblue.whole_nonnegative({}) to be no
+    expect TreeSitterRedblue.whole_nonnegative(nothing) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 0, 1e308)) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 1e308, 1e308)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(1e308, "x", yes, 0, 1)) to be no
+end
+

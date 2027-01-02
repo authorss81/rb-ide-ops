@@ -1,0 +1,9 @@
+to main()
+  say regex.is_match("deadbeef", "\\A[0-9a-f]+\\z")
+  say regex.is_match("abc\"def", "\\A[^\"\\\\]*\\z")
+  say regex.match("abc\\ndef\"ghi", "\\\\|\"")
+  say regex.match("abcdef\"", "\\\\|\"")
+  say time.now()
+  say time.unix(time.now())
+end
+main()

@@ -1,0 +1,5 @@
+import rb_lsp as Lsp
+let t_ascii_frame = "Content-Length: 2\r\n\r\n{}"
+let t_split_dec = Lsp.decode_frames(text.slice(t_ascii_frame, 0, 1))
+say t_split_dec.status
+say t_split_dec.consumed

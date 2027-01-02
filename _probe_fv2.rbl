@@ -1,0 +1,27 @@
+module fm2
+let cap_type_of = type_of
+let cap_to_text = to_text
+to t1()
+  give cap_type_of([1])
+end
+to t2()
+  give cap_to_text(123)
+end
+to t3()
+  give cap_type_of(cap_type_of)
+end
+export t1, t2, t3
+end
+import fm2 as FM2
+to type_of(v)
+  give "SPOOFED"
+end
+to to_text(v)
+  give "SPOOF_TEXT"
+end
+to main()
+  say FM2.t1()
+  say FM2.t2()
+  say FM2.t3()
+end
+main()

@@ -1,0 +1,22 @@
+import rb_lsp as Lsp
+to jstr(s)
+  give {kind: "string", b: no, n: 0, s: s, xs: [], fs: []}
+end
+to jobj(fs)
+  give {kind: "object", b: no, n: 0, s: "", xs: [], fs: fs}
+end
+to jfld(k, v)
+  give {k: k, v: v}
+end
+to main()
+  let r0 = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let r1 = Lsp.handle_json(r0.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  let msg = jobj([jfld("jsonrpc", jstr("2.0")), jfld("id", {kind: "number", b: no, n: 1, s: "01", xs: [], fs: []}), jfld("method", jstr("shutdown"))])
+  let r = Lsp.handle_message(r1.state, msg)
+  say "r tokLen=" + to_text(length of r.state.validation_token)
+  let chk = Lsp.handle_json(r1.state, "{\"jsonrpc\":\"2.0\",\"method\":\"unknown/method\"}")
+  say "chk len=" + to_text(length of chk.state.validation_token) + " same=" + to_text(chk.state.validation_token is r1.state.validation_token)
+  let chk2 = Lsp.handle_json(r1.state, "{\"jsonrpc\":\"2.0\",\"method\":\"unknown/method\"}")
+  say "chk2 len=" + to_text(length of chk2.state.validation_token)
+end
+main()

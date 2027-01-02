@@ -1,0 +1,37 @@
+module capm
+let mod_append = append
+let mod_type_of = type_of
+let mod_to_text = to_text
+to t1()
+  let la = mod_append
+  let xs = []
+  la("xs", 5)
+  la("xs", 6)
+  give xs
+end
+to t2()
+  let lt = mod_type_of
+  give lt([1])
+end
+to t3()
+  let ls = mod_to_text
+  give ls(123)
+end
+export t1, t2, t3
+end
+import capm as CAPM
+to append(n, v)
+  say "SPOOF_APPEND"
+end
+to type_of(v)
+  give "SPOOF_TYPE"
+end
+to to_text(v)
+  give "SPOOF_TEXT"
+end
+to main()
+  say "t1=" + to_text(CAPM.t1())
+  say "t2=" + CAPM.t2()
+  say "t3=" + CAPM.t3()
+end
+main()

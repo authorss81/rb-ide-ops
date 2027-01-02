@@ -1,0 +1,12 @@
+{
+  "source": "set x to 1 +\nsay x\n",
+  "nodes": [
+    {"id": 0, "kind": "source_file", "named": true, "start_byte": 0, "end_byte": 19},
+    {"id": 1, "kind": "assignment", "named": true, "start_byte": 0, "end_byte": 12},
+    {"id": 2, "kind": "ERROR", "named": true, "start_byte": 11, "end_byte": 12},
+    {"id": 3, "kind": "MISSING", "named": false, "start_byte": 12, "end_byte": 12},
+    {"id": 4, "kind": "call", "named": true, "start_byte": 13, "end_byte": 18},
+    {"id": 5, "kind": "say", "named": false, "start_byte": 13, "end_byte": 16},
+    {"id": 6, "kind": "identifier", "named": true, "start_byte": 17, "end_byte": 18}
+  ]
+}

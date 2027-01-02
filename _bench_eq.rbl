@@ -1,0 +1,9 @@
+import rb_lsp as Lsp
+let s = "abc"
+say "start"
+say Lsp.rb_state_digest_calls_v1()
+let d = [{uri: "file:///a.rbl", language_id: "redblue", version: 1, text: "x"}]
+let st = {initialized: yes, shutdown: no, exited: no, documents: d, total_bytes: 1, total_uri_bytes: 13, boundary_validated: yes, validation_generation: 1}
+say Lsp.rb_state_boundary_info(st).ok
+say Lsp.rb_state_digest_calls_v1()
+say Lsp.rb_state_cache_size_v1()

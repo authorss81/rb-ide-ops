@@ -1,0 +1,74 @@
+module si4
+to t1()
+  try
+    give "type_of([1])=" + type_of([1])
+  catch e
+    give "err"
+  end
+end
+to t2()
+  try
+    give "math.floor(1.7)=" + to_text(math.floor(1.7))
+  catch e
+    give "err"
+  end
+end
+to t3()
+  try
+    give "regex.match start=" + to_text(regex.match("abc", "b").start)
+  catch e
+    give "err"
+  end
+end
+to t4()
+  try
+    give "text.slice=" + text.slice("abc", 1, 1)
+  catch e
+    give "err"
+  end
+end
+to t5()
+  try
+    give "list.length=" + to_text(list.length([1,2]))
+  catch e
+    give "err"
+  end
+end
+to t6()
+  try
+    give "json_parse=" + to_text(json_parse("1"))
+  catch e
+    give "err"
+  end
+end
+export t1, t2, t3, t4, t5, t6
+end
+import si4 as SI4
+to math(x)
+  give x
+end
+let floor = 1
+to text(x)
+  give "TEXT_SPOOF"
+end
+to regex(x)
+  give "REGEX_SPOOF"
+end
+to list(x)
+  give "LIST_SPOOF"
+end
+to main()
+  say SI4.t1()
+  say SI4.t2()
+  say SI4.t3()
+  say SI4.t4()
+  say SI4.t5()
+  say SI4.t6()
+  try
+    let type_of = "local"
+    say "in main local type_of: " + SI4.t1()
+  catch e
+    say "err"
+  end
+end
+main()

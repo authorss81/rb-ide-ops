@@ -1,0 +1,35 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: malformed numeric ids/spans and non-finite construction are rejected"
+    import TreeSitterRedblue
+    set inf_caught to no
+    try
+        set ignored_inf to 1.0 / 0.0
+    catch error
+        set inf_caught to yes
+    end
+    expect inf_caught to be yes
+    set ninf_caught to no
+    try
+        set ignored_ninf to -1.0 / 0.0
+    catch error
+        set ninf_caught to yes
+    end
+    expect ninf_caught to be yes
+    set nan_caught to no
+    try
+        set ignored_nanv to 0.0 / 0.0
+    catch error
+        set nan_caught to yes
+    end
+    expect nan_caught to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(1e308, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", yes, 1e308, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", yes, 0, 1e308)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1e308)])) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0 - 1e308, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(9999999999999999999999, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, -1, 1)) to be no
+end
+

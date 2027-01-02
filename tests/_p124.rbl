@@ -1,0 +1,23 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exported loop body validates direct malformed inputs"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    expect TreeSitterRedblue.matches(TreeSitterRedblue.any_pattern(), n) to be yes
+    set caught_node to no
+    try
+        set ignored to TreeSitterRedblue.matches(TreeSitterRedblue.any_pattern(), {id: 0, kind: "call", named: yes})
+    catch error
+        set caught_node to yes
+    end
+    expect caught_node to be yes
+    set caught_pattern to no
+    try
+        set ignored2 to TreeSitterRedblue.matches({tag: "bogus"}, n)
+    catch error
+        set caught_pattern to yes
+    end
+    expect caught_pattern to be yes
+end
+

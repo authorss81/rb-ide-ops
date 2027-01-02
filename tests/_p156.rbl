@@ -1,0 +1,38 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: real Tree-sitter recovery fixture offsets and missing nodes"
+    import TreeSitterRedblue
+    set raw_fixture to files.read("tests/fixtures/tree-sitter-redblue/recovery_parse.json")
+    set parsed to json.parse(raw_fixture)
+    set recovery_tree to TreeSitterRedblue.tree(parsed.nodes, parsed.source)
+    expect TreeSitterRedblue.tree_valid(recovery_tree) to be yes
+    expect TreeSitterRedblue.tree_valid(parsed) to be yes
+    // Recovery ERROR covers the unexpected '+', MISSING is zero-width at the
+    // newline boundary, and the following call starts on the next line.
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), recovery_tree) to be [0, 1, 2, 3, 4, 5, 6]
+    set missing_ids to []
+    for each node in recovery_tree.nodes
+        if (node.kind is "MISSING") or (node.kind is "ERROR") then
+            append("missing_ids", node.id)
+        end
+    end
+    expect missing_ids to be [2, 3]
+    set info to TreeSitterRedblue.tree_valid_result(recovery_tree)
+    expect info.ok to be yes
+    expect info.bounded to be yes
+    expect info.boundaries to be yes
+    set bytes_src to TreeSitterRedblue.validate_source(parsed.source).bytes
+    expect TreeSitterRedblue.byte_boundary_ok(11, bytes_src) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(12, bytes_src) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(13, bytes_src) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(18, bytes_src) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(19, bytes_src) to be yes
+    set call_ids to TreeSitterRedblue.captures(TreeSitterRedblue.named_pattern("call"), recovery_tree)
+    expect call_ids to be [4]
+    set next_calls to TreeSitterRedblue.query(TreeSitterRedblue.named_pattern("call"), recovery_tree)
+    set next_call to next_calls at 0
+    expect next_call.start_byte to be 13
+    expect next_call.end_byte to be 18
+end
+

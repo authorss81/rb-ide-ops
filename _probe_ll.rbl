@@ -1,0 +1,10 @@
+to main()
+  for each v in ["abc", 123, nothing, yes, {a: 1}, [1,2]]
+    try
+      say "list.length(" + ("" + "") + ") => " + list.length(v)
+    catch e
+      say "threw"
+    end
+  end
+end
+main()

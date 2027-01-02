@@ -1,0 +1,31 @@
+import rb_lsp as Lsp
+
+to t_rep(ch, n)
+  let out = ""
+  let blk = ch
+  let k = n
+  while k > 0
+    if (k - math.floor(k / 2) * 2) is 1 then
+      set out to out + blk
+    end
+    set k to math.floor(k / 2)
+    if k > 0 then
+      set blk to blk + blk
+    end
+  end
+  give out
+end
+
+to main()
+  let st = Lsp.new_state()
+  let r0 = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let r1 = Lsp.handle_json(r0.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  let s = r1.state
+  let res = Lsp.handle_json(s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/a.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"hello\"}}}")
+  let d = Lsp.lookup_document(res.state, "file:///workspace/a.rbl")
+  let big = t_rep("m", 1048576)
+  let res2 = Lsp.handle_json(res.state, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/big.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"" + big + "\"}}}")
+  let d2 = Lsp.lookup_document(res2.state, "file:///workspace/big.rbl")
+  console_error("done " + to_text(d2 is not nothing))
+end
+main()

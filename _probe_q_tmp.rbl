@@ -1,0 +1,120 @@
+import rb_lsp as Lsp
+to t_esc(s)
+  let t_e_out = s
+  set t_e_out to text.replace(t_e_out, "\\", "\\\\")
+  set t_e_out to text.replace(t_e_out, "\"", "\\\"")
+  set t_e_out to text.replace(t_e_out, "\n", "\\n")
+  set t_e_out to text.replace(t_e_out, "\r", "\\r")
+  set t_e_out to text.replace(t_e_out, "\t", "\\t")
+  give t_e_out
+end
+to t_repeat(ch, n)
+  let t_rp_out = ""
+  let t_rp_block = ch
+  let t_rp_k = n
+  while t_rp_k > 0
+    if (t_rp_k - math.floor(t_rp_k / 2) * 2) is 1 then
+      set t_rp_out to t_rp_out + t_rp_block
+    end
+    set t_rp_k to math.floor(t_rp_k / 2)
+    if t_rp_k > 0 then
+      set t_rp_block to t_rp_block + t_rp_block
+    end
+  end
+  give t_rp_out
+end
+to t_init_state()
+  let r0 = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let r1 = Lsp.handle_json(r0.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  give r1.state
+end
+to t_open_msg(uri, lang, ver, body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\",\"languageId\":\"" + t_esc(lang) + "\",\"version\":" + to_text(ver) + ",\"text\":\"" + t_esc(body) + "\"}}}"
+end
+to t_close_msg(uri)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\"}}}"
+end
+to main()
+  console_error("A")
+  let t_emoji = bytes.text([240, 159, 152, 128])
+  let t_q = t_init_state()
+  let t_long_lang = t_repeat("a", 257)
+  let t_lang_open = Lsp.handle_json(t_q, t_open_msg("file:///workspace/lang.rbl", t_long_lang, 1, "x"))
+  expect Lsp.lookup_document(t_lang_open.state, "file:///workspace/lang.rbl") is nothing to be yes
+  console_error("B")
+  let t_lang_uri = "file:///workspace/lang_bytes.rbl"
+  let t_lang_256 = t_repeat(t_emoji, 64)
+  let t_lang_ok = Lsp.handle_json(t_q, t_open_msg(t_lang_uri, t_lang_256, 1, "x"))
+  expect Lsp.lookup_document(t_lang_ok.state, t_lang_uri) is not nothing to be yes
+  expect t_lang_ok.state.total_language_bytes to be 256
+  console_error("C")
+  let t_lang_260 = t_repeat(t_emoji, 65)
+  let t_lang_bad = Lsp.handle_json(t_lang_ok.state, t_open_msg("file:///workspace/lang_bytes2.rbl", t_lang_260, 1, "x"))
+  expect Lsp.lookup_document(t_lang_bad.state, "file:///workspace/lang_bytes2.rbl") is nothing to be yes
+  expect t_lang_bad.state.total_language_bytes to be 256
+  console_error("D")
+  let t_lang_agg = t_init_state()
+  let t_lang_agg_id = t_repeat("l", 256)
+  let t_lang_ai = 0
+  while t_lang_ai < 32
+    let t_lang_auri = "file:///workspace/lq" + to_text(t_lang_ai) + ".rbl"
+    let t_lang_ares = Lsp.handle_json(t_lang_agg, t_open_msg(t_lang_auri, t_lang_agg_id, 1, "x"))
+    set t_lang_agg to t_lang_ares.state
+    set t_lang_ai to t_lang_ai + 1
+  end
+  console_error("E " + to_text(length of t_lang_agg.documents) + " " + to_text(t_lang_agg.total_language_bytes))
+  expect length of t_lang_agg.documents to be 32
+  expect t_lang_agg.total_language_bytes to be 8192
+  let t_lang_over_uri = "file:///workspace/lq_over.rbl"
+  let t_lang_over = Lsp.handle_json(t_lang_agg, t_open_msg(t_lang_over_uri, t_lang_agg_id, 1, "x"))
+  expect Lsp.lookup_document(t_lang_over.state, t_lang_over_uri) is nothing to be yes
+  expect t_lang_over.state.total_language_bytes to be 8192
+  console_error("F")
+  let t_lang_close = Lsp.handle_json(t_lang_over.state, t_close_msg("file:///workspace/lq0.rbl"))
+  expect t_lang_close.state.total_language_bytes to be 7936
+  let t_lang_reopen = Lsp.handle_json(t_lang_close.state, t_open_msg(t_lang_over_uri, t_lang_agg_id, 1, "x"))
+  expect Lsp.lookup_document(t_lang_reopen.state, t_lang_over_uri) is not nothing to be yes
+  expect t_lang_reopen.state.total_language_bytes to be 8192
+  console_error("G")
+  let t_long_uri = "file:///workspace/" + t_repeat("a", 24600) + ".rbl"
+  let t_long_open = Lsp.handle_json(t_q, t_open_msg(t_long_uri, "redblue", 1, "x"))
+  expect Lsp.lookup_document(t_long_open.state, t_long_uri) is nothing to be yes
+  console_error("H")
+  let t_big = t_repeat("a", 1048577)
+  let t_big_open = Lsp.handle_json(t_q, t_open_msg("file:///workspace/big.rbl", "redblue", 1, t_big))
+  expect Lsp.lookup_document(t_big_open.state, "file:///workspace/big.rbl") is nothing to be yes
+  console_error("I")
+  let t_okbig = t_repeat("b", 1048576)
+  let t_okbig_open = Lsp.handle_json(t_q, t_open_msg("file:///workspace/okbig.rbl", "redblue", 1, t_okbig))
+  let t_okbig_doc = Lsp.lookup_document(t_okbig_open.state, "file:///workspace/okbig.rbl")
+  expect t_okbig_doc is not nothing to be yes
+  expect length of t_okbig_doc.text to be 1048576
+  console_error("J")
+  let t_many = t_init_state()
+  let t_mi = 0
+  let t_mreject = no
+  let t_many_tok = ""
+  while t_mi < 1030
+    let t_muri = "file:///workspace/d" + to_text(t_mi) + ".rbl"
+    let t_mres = Lsp.handle_json(t_many, t_open_msg(t_muri, "redblue", 1, "x"))
+    if length of t_mres.state.documents > 1024 then
+      set t_mreject to yes
+      set t_mi to 2000
+    else
+      if length of t_mres.state.documents is 1024 and t_many_tok is "" then
+        set t_many_tok to t_mres.state.validation_token
+      end
+      set t_many to t_mres.state
+      set t_mi to t_mi + 1
+    end
+  end
+  console_error("K " + to_text(length of t_many.documents))
+  expect t_mreject to be yes
+  expect length of t_many.documents to be 1024
+  expect t_many_tok is not "" to be yes
+  expect t_many.validation_token is t_many_tok to be yes
+  expect Lsp.lookup_document(t_many, "file:///workspace/d1023.rbl").text to be "x"
+  expect Lsp.lookup_document(t_many, "file:///workspace/d1024.rbl") is nothing to be yes
+  console_error("Q OK")
+end
+main()

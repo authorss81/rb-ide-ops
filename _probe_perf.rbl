@@ -1,0 +1,57 @@
+import rb_lsp as Lsp
+
+to t_rep(ch, n)
+  let out = ""
+  let blk = ch
+  let k = n
+  while k > 0
+    if (k - math.floor(k / 2) * 2) is 1 then
+      set out to out + blk
+    end
+    set k to math.floor(k / 2)
+    if k > 0 then
+      set blk to blk + blk
+    end
+  end
+  give out
+end
+
+to main()
+  let t0 = 0
+  let st = Lsp.new_state()
+  console_error("new_state ok")
+  let r0 = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  console_error("init ok")
+  let r1 = Lsp.handle_json(r0.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  let s = r1.state
+  console_error("ready ok")
+  let i = 0
+  while i < 10
+    let u = "file:///workspace/s" + to_text(i) + ".rbl"
+    let a = time.now_ms()
+    let res = Lsp.handle_json(s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + u + "\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"hello\"}}}")
+    let b = time.now_ms()
+    let d = Lsp.lookup_document(res.state, u)
+    let c = time.now_ms()
+    console_error("small open " + to_text(i) + ": open=" + to_text(b - a) + "ms lookup=" + to_text(c - b) + "ms")
+    set s to res.state
+    set i to i + 1
+  end
+  let big = t_rep("m", 1048576)
+  console_error("built 1MiB")
+  set i to 0
+  while i < 9
+    let u = "file:///workspace/big" + to_text(i) + ".rbl"
+    let a = time.now_ms()
+    let res = Lsp.handle_json(s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + u + "\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"" + big + "\"}}}")
+    let b = time.now_ms()
+    let d = Lsp.lookup_document(res.state, u)
+    let c = time.now_ms()
+    console_error("big open " + to_text(i) + ": open=" + to_text(b - a) + "ms lookup=" + to_text(c - b) + "ms doc=" + to_text(d is not nothing))
+    if d is not nothing then
+      set s to res.state
+    end
+    set i to i + 1
+  end
+end
+main()

@@ -1,0 +1,12 @@
+import rb_lsp as Lsp
+to t_a()
+  let n = 111
+  let nn = 222
+  let count = 333
+  let t_n = 444
+  let p_json_parse_n = 555
+  let v25_value = 666
+  let x = Lsp.json_encode(123)
+  say "n=" + to_text(n) + " nn=" + to_text(nn) + " count=" + to_text(count) + " t_n=" + to_text(t_n) + " pjp_n=" + to_text(p_json_parse_n) + " v25=" + to_text(v25_value)
+end
+t_a()

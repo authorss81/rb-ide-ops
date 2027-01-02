@@ -1,0 +1,7 @@
+import rb_lsp as Lsp
+let docs = [{uri: "file:///a.rbl", language_id: "redblue", version: 2, text: "let a = 1"}]
+say "start"
+let d = Lsp.rb_validated_docs_digest_v1(docs)
+say d
+let info = Lsp.rb_state_boundary_scan_v1({initialized: yes, shutdown: no, exited: no, documents: docs, total_bytes: 11, total_uri_bytes: 17, boundary_validated: yes, validation_generation: 1, validation_docs_digest: nothing})
+say info

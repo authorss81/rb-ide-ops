@@ -1,0 +1,28 @@
+import rb_lsp as Lsp
+let s = Lsp.new_state()
+let r = Lsp.handle_json(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+let r2 = Lsp.handle_json(r.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+set s to r2.state
+let nfc = "file:///workspace/café.rbl"
+let nfd = "file:///workspace/café.rbl"
+to esc(x)
+  let y = text.replace(x, "\\", "\\\\")
+  give text.replace(y, "\"", "\\\"")
+end
+to openmsg(u,v,t)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc(u) + "\",\"languageId\":\"redblue\",\"version\":" + to_text(v) + ",\"text\":\"" + t + "\"}}}"
+end
+let o1 = Lsp.handle_json(s, openmsg(nfc,1,"nfc"))
+say to_text(o1.response)
+say to_text(length of o1.state.documents)
+say o1.state.documents[0].uri
+let o2 = Lsp.handle_json(o1.state, openmsg(nfd,2,"nfd"))
+say to_text(o2.response)
+say to_text(length of o2.state.documents)
+say o2.state.documents[0].uri
+let d = Lsp.lookup_document(o2.state, nfd)
+say to_text(d.version) + " " + d.text + " " + d.uri
+let p = Lsp.handle_json(s, openmsg("file:///workspace/%61.rbl",1,"pct"))
+say p.state.documents[0].uri
+let h = Lsp.handle_json(s, openmsg("FILE://LOCALHOST/workspace/Host.rbl",1,"host"))
+say h.state.documents[0].uri

@@ -1,0 +1,42 @@
+module si5
+to t()
+  let out = []
+  append("out", list.length({a: 1}))
+  return out
+end
+to t2()
+  try
+    return list.length({a: 1})
+  catch e
+    return "threw"
+  end
+end
+to t3()
+  try
+    return is_list([1,2])
+  catch e
+    return "threw"
+  end
+end
+to t4()
+  try
+    return to_text(123)
+  catch e
+    return "threw"
+  end
+end
+export t, t2, t3, t4
+end
+import si5 as SI5
+to to_text(x)
+  give "SPOOF_TEXT"
+end
+to is_list(x)
+  give "SPOOF_IS_LIST"
+end
+to main()
+  say SI5.t2()
+  say SI5.t3()
+  say SI5.t4()
+end
+main()

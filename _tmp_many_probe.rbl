@@ -1,0 +1,18 @@
+import rb_lsp as Lsp
+let body = "module many\n"
+let i = 0
+while i < 260
+  set body to body + "  to f" + to_text(i) + "()\n    give 0\n  end\n"
+  set i to i + 1
+end
+set body to body + "end\n"
+let st = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+let rdy = Lsp.handle_json(st.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+let esc = body
+set esc to text.replace(esc, "\\", "\\\\")
+set esc to text.replace(esc, "\"", "\\\"")
+set esc to text.replace(esc, "\n", "\\n")
+let open = Lsp.handle_json(rdy.state, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/many.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"" + esc + "\"}}}")
+say "open " + to_text(length of open.state.documents)
+let syms = Lsp.handle_json(open.state, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/many.rbl\"}}}")
+say "resp chars " + to_text(length of syms.response)

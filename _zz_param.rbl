@@ -1,0 +1,22 @@
+to p_callee(n)
+  give n + 1
+end
+to p_caller()
+  let n = 100
+  let r = p_callee(7)
+  give n
+end
+say "param collision: " + to_text(p_caller())
+
+to loop_callee(xs)
+  for each item in xs
+    let q = item
+  end
+  give 1
+end
+to loop_caller()
+  let item = 99
+  let r = loop_callee([1,2])
+  give item
+end
+say "loop var collision: " + to_text(loop_caller())

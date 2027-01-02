@@ -1,0 +1,11 @@
+import rb_lsp as Lsp
+let d1 = [{uri: "file:///a.rbl", language_id: "redblue", version: 2, text: "let a = 1"}]
+let d2 = [{uri: "file:///a.rbl", language_id: "redblue", version: 3, text: "let a = 3"}]
+say "start"
+let c1 = {initialized: yes, shutdown: no, exited: no, documents: d1, total_bytes: 9, total_uri_bytes: 13, boundary_validated: yes, validation_generation: 1, validation_docs_digest: nothing}
+say "c1 ready"
+say Lsp.rb_state_boundary_scan_v1(c1)
+say "c1 scan"
+let c2 = {initialized: yes, shutdown: no, exited: no, documents: d2, total_bytes: 9, total_uri_bytes: 13, boundary_validated: yes, validation_generation: 2, validation_docs_digest: nothing}
+say Lsp.rb_state_boundary_scan_v1(c2)
+say "c2 scan"

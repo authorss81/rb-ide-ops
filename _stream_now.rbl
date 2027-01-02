@@ -1,0 +1,13 @@
+import rb_lsp as Lsp
+let s0 = Lsp.new_state()
+let m = Lsp.handle_json(s0, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+let m2 = Lsp.handle_json(m.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+set s0 to m2.state
+let payload = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/contract.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"ok\"}}}"
+let fr = Lsp.encode_frame(payload)
+let r = Lsp.handle_stream(s0, fr + "Content-Length: 20\r\n\r\n{")
+say r.status + " consumed=" + to_text(r.consumed) + " expect=" + to_text(length of bytes.from_text(fr)) + " mut=" + to_text(r.state_mutated)
+say Lsp.lookup_document(r.state, "file:///workspace/contract.rbl").text
+let bad = "Content-Length: nope\r\n\r\n{}"
+let r2 = Lsp.handle_stream(s0, bad)
+say r2.status + " consumed=" + to_text(r2.consumed) + " expect=" + to_text(length of bytes.from_text(bad)) + " mut=" + to_text(r2.state_mutated)

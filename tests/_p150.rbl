@@ -1,0 +1,28 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: coercible byte elements fail explicit numeric gates in hot paths"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.utf8_valid_bytes(["65"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([{byte: 65}]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([yes]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([no]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([nothing]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes(["195", "169"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([97, "195", "169"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([195, {byte: 169}]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, "144", 128, 128]) to be no
+    expect TreeSitterRedblue.bytes_equal([65], ["65"]) to be no
+    expect TreeSitterRedblue.bytes_equal(["65"], [65]) to be no
+    expect TreeSitterRedblue.bytes_equal([65], [{byte: 65}]) to be no
+    expect TreeSitterRedblue.bytes_equal([65, 66], [65, "66"]) to be no
+    expect TreeSitterRedblue.bytes_equal([65, 66], [65, {x: 66}]) to be no
+    expect TreeSitterRedblue.bytes_equal([yes], [yes]) to be no
+    expect TreeSitterRedblue.bytes_equal([65, 66], [65, 66]) to be yes
+    expect TreeSitterRedblue.byte_boundary_at_offset(1, [97, "195", 169]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(1, [97, {byte: 195}, 169]) to be no
+    expect TreeSitterRedblue.validate_source([97, "195", 169]).ok to be no
+    expect TreeSitterRedblue.validate_source([97, {byte: 195}, 169]).ok to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], [97, "195", 169])) to be no
+end
+

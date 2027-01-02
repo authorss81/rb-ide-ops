@@ -1,0 +1,11 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: empty literal tree records validate source metadata strictly"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.tree_valid({nodes: []}) to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [], source: ""}) to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [], source: [255]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [], source: -1}) to be no
+end
+

@@ -1,0 +1,638 @@
+// rb-lsp acceptance and hardening suite.
+//
+// Exercises only the production public facade `rb_lsp` (no internal imports or
+// test hooks): strict RFC 8259 JSON parsing/encoding, LSP byte framing,
+// JSON-RPC/lifecycle state transitions, UTF-16 incremental edits including
+// pre-clamp inverted out-of-range ranges, document canonicalization, resource
+// bounds, state-token tampering, malformed trees/frames, and adversarial
+// duplicate-key/number-limit inputs.
+
+import rb_lsp as Lsp
+
+to t_esc(s)
+  let t_e_out = ""
+  let t_e_i = 0
+  let t_e_n = length of s
+  while t_e_i < t_e_n
+    let t_e_c = text.slice(s, t_e_i, 1)
+    if t_e_c is "\\" then
+      set t_e_out to t_e_out + "\\\\"
+    else
+      if t_e_c is "\"" then
+        set t_e_out to t_e_out + "\\\""
+      else
+        if t_e_c is "\n" then
+          set t_e_out to t_e_out + "\\n"
+        else
+          if t_e_c is "\r" then
+            set t_e_out to t_e_out + "\\r"
+          else
+            if t_e_c is "\t" then
+              set t_e_out to t_e_out + "\\t"
+            else
+              set t_e_out to t_e_out + t_e_c
+            end
+          end
+        end
+      end
+    end
+    set t_e_i to t_e_i + 1
+  end
+  give t_e_out
+end
+
+to t_init_state()
+  let t_is_r0 = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let t_is_r1 = Lsp.handle_json(t_is_r0.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  give t_is_r1.state
+end
+
+to t_open_msg(uri, lang, ver, body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\",\"languageId\":\"" + t_esc(lang) + "\",\"version\":" + to_text(ver) + ",\"text\":\"" + t_esc(body) + "\"}}}"
+end
+
+to t_change_full_msg(uri, ver, body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\",\"version\":" + to_text(ver) + "},\"contentChanges\":[{\"text\":\"" + t_esc(body) + "\"}]}}"
+end
+
+to t_change_range_msg(uri, ver, sl, sc, el, ec, body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\",\"version\":" + to_text(ver) + "},\"contentChanges\":[{\"range\":{\"start\":{\"line\":" + to_text(sl) + ",\"character\":" + to_text(sc) + "},\"end\":{\"line\":" + to_text(el) + ",\"character\":" + to_text(ec) + "}},\"text\":\"" + t_esc(body) + "\"}]}}"
+end
+
+to t_change_range_len_msg(uri, ver, sl, sc, el, ec, rl, body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\",\"version\":" + to_text(ver) + "},\"contentChanges\":[{\"range\":{\"start\":{\"line\":" + to_text(sl) + ",\"character\":" + to_text(sc) + "},\"end\":{\"line\":" + to_text(el) + ",\"character\":" + to_text(ec) + "}},\"rangeLength\":" + to_text(rl) + ",\"text\":\"" + t_esc(body) + "\"}]}}"
+end
+
+to t_close_msg(uri)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\"}}}"
+end
+
+to t_jstr(s)
+  give {kind: "string", b: no, n: 0, s: s, xs: [], fs: []}
+end
+
+to t_jnum(n)
+  give {kind: "number", b: no, n: n, s: to_text(n), xs: [], fs: []}
+end
+
+to t_jobj(fs)
+  give {kind: "object", b: no, n: 0, s: "", xs: [], fs: fs}
+end
+
+to t_jfld(k, v)
+  give {k: k, v: v}
+end
+
+to t_open_tree(uri, lang, ver, body)
+  give t_jobj([
+    t_jfld("jsonrpc", t_jstr("2.0")),
+    t_jfld("method", t_jstr("textDocument/didOpen")),
+    t_jfld("params", t_jobj([
+      t_jfld("textDocument", t_jobj([
+        t_jfld("uri", t_jstr(uri)),
+        t_jfld("languageId", t_jstr(lang)),
+        t_jfld("version", t_jnum(ver)),
+        t_jfld("text", t_jstr(body))
+      ]))
+    ]))
+  ])
+end
+
+to t_open_rawver(uri, lang, ver_lit, body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(uri) + "\",\"languageId\":\"" + t_esc(lang) + "\",\"version\":" + ver_lit + ",\"text\":\"" + t_esc(body) + "\"}}}"
+end
+
+to t_jget(node, key)
+  let t_jg_out = nothing
+  try
+    if node is not nothing then
+      let t_jg_fs = node.fs
+      let t_jg_i = 0
+      while t_jg_i < length of t_jg_fs and t_jg_out is nothing
+        let t_jg_f = t_jg_fs[t_jg_i]
+        if t_jg_f.k is key then
+          set t_jg_out to t_jg_f.v
+        end
+        set t_jg_i to t_jg_i + 1
+      end
+    end
+  catch
+    set t_jg_out to nothing
+  end
+  give t_jg_out
+end
+
+to t_repeat(ch, n)
+  let t_rp_out = ""
+  let t_rp_i = 0
+  while t_rp_i < n
+    set t_rp_out to t_rp_out + ch
+    set t_rp_i to t_rp_i + 1
+  end
+  give t_rp_out
+end
+
+to t_parsed_ok(s)
+  if Lsp.json_parse(s) is nothing then
+    give no
+  end
+  give yes
+end
+
+to t_contains(s, sub)
+  if text.index_of(s, sub) is nothing then
+    give no
+  end
+  give yes
+end
+
+to run_lsp_tests()
+  import rb_lsp as Lsp
+  let t_emoji = bytes.text([240, 159, 152, 128])
+
+  // ---------------------------------------------------------------------
+  // Public state shape and fresh capability tokens.
+  // ---------------------------------------------------------------------
+  let t_s0 = Lsp.new_state()
+  expect t_s0.initialized to be no
+  expect t_s0.shutdown to be no
+  expect t_s0.exited to be no
+  expect t_s0.documents to be []
+  expect t_s0.boundary_validated to be yes
+  expect length of t_s0.validation_token > 16 to be yes
+  let t_s0b = Lsp.new_state()
+  expect t_s0.validation_token is not t_s0b.validation_token to be yes
+
+  // ---------------------------------------------------------------------
+  // Strict JSON grammar, escapes, raw lexeme preservation.
+  // ---------------------------------------------------------------------
+  expect t_parsed_ok("null") to be yes
+  expect t_parsed_ok("true") to be yes
+  expect t_parsed_ok("false") to be yes
+  expect t_parsed_ok("0") to be yes
+  expect t_parsed_ok("-0") to be yes
+  expect t_parsed_ok("123") to be yes
+  expect t_parsed_ok("-12.5e+2") to be yes
+  expect t_parsed_ok("  [1, 2, {\"a\": true}] \n") to be yes
+  expect t_parsed_ok("") to be no
+  expect t_parsed_ok("   ") to be no
+  expect t_parsed_ok("{") to be no
+  expect t_parsed_ok("[") to be no
+  expect t_parsed_ok("{\"a\":}") to be no
+  expect t_parsed_ok("{\"a\":1,}") to be no
+  expect t_parsed_ok("[1,]") to be no
+  expect t_parsed_ok("{a:1}") to be no
+  expect t_parsed_ok("01") to be no
+  expect t_parsed_ok("+1") to be no
+  expect t_parsed_ok(".5") to be no
+  expect t_parsed_ok("1.") to be no
+  expect t_parsed_ok("1e") to be no
+  expect t_parsed_ok("1e+") to be no
+  expect t_parsed_ok("NaN") to be no
+  expect t_parsed_ok("Infinity") to be no
+  expect t_parsed_ok("\"raw\nnewline\"") to be no
+  expect t_parsed_ok("\"bad\\xescape\"") to be no
+  expect Lsp.json_parse("null") is not nothing to be yes
+  expect Lsp.json_parse("\"\\u0041\"") is not nothing to be yes
+  expect Lsp.json_parse("\"a\\n\\t\\\"b\\\\c\"") is not nothing to be yes
+  expect Lsp.json_parse("[\"" + t_emoji + "\"]") is not nothing to be yes
+
+  // Value-level escape/Unicode/NUL/duplicate/nesting/node-count semantics.
+  expect Lsp.json_encode(Lsp.json_parse("\"\\u0041\"")) to be "\"A\""
+  expect Lsp.json_encode(Lsp.json_parse("\"\\uD83D\\uDE00\"")) to be "\"" + t_emoji + "\""
+  expect Lsp.json_parse("\"\\uD83D\"") is nothing to be yes
+  expect Lsp.json_parse("\"\\uDE00\"") is nothing to be yes
+  expect Lsp.json_parse("\"\\uD83D\\u0041\"") is nothing to be yes
+  expect Lsp.json_encode(Lsp.json_parse("\"a\\u0000b\"")) to be "\"a\\u0000b\""
+  let t_raw_nul_json = "\"" + bytes.text([97, 0, 98]) + "\""
+  expect Lsp.json_parse(t_raw_nul_json) is nothing to be yes
+  expect Lsp.json_encode(Lsp.json_parse("\"\\b\\f\\n\\r\\t\\\\\\/\"")) to be "\"\\b\\f\\n\\r\\t\\\\/\""
+  expect Lsp.json_parse("{\"a\":1,\"\\u0061\":2}") is nothing to be yes
+  expect Lsp.json_parse("{\"é\":1,\"\\u00e9\":2}") is nothing to be yes
+  expect Lsp.json_parse("{\"e\u0301\":1,\"e\\u0301\":2}") is nothing to be yes
+  expect Lsp.json_parse("{\"x\":{\"a\":1,\"a\":2}}") is nothing to be yes
+  expect Lsp.json_parse("{\"x\":{\"a\":1},\"y\":{\"a\":2}}") is not nothing to be yes
+  expect Lsp.json_parse("[]") is not nothing to be yes
+  expect Lsp.json_parse("[1,true,null,[],{}]") is not nothing to be yes
+  let t_d128 = ""
+  let t_di = 0
+  while t_di < 128
+    set t_d128 to t_d128 + "["
+    set t_di to t_di + 1
+  end
+  set t_di to 0
+  while t_di < 128
+    set t_d128 to t_d128 + "]"
+    set t_di to t_di + 1
+  end
+  expect Lsp.json_parse(t_d128) is not nothing to be yes
+  expect Lsp.json_parse("[" + t_d128 + "]") is nothing to be yes
+  let t_arr_nodes = "["
+  let t_ni = 0
+  while t_ni < 16383
+    if t_ni > 0 then
+      set t_arr_nodes to t_arr_nodes + ","
+    end
+    set t_arr_nodes to t_arr_nodes + "0"
+    set t_ni to t_ni + 1
+  end
+  let t_arr_16384 = t_arr_nodes + ",0]"
+  let t_arr_16383 = t_arr_nodes + "]"
+  expect Lsp.json_parse(t_arr_16383) is not nothing to be yes
+  expect Lsp.json_parse(t_arr_16384) is nothing to be yes
+
+  // Raw JSON number lexemes round-trip and >128-character numbers fail fast.
+  expect Lsp.json_encode(Lsp.json_parse("-0")) to be "-0"
+  expect Lsp.json_encode(Lsp.json_parse("1e-0")) to be "1e-0"
+  expect Lsp.json_encode(Lsp.json_parse("1E+10")) to be "1E+10"
+  expect Lsp.json_encode(Lsp.json_parse("9007199254740991")) to be "9007199254740991"
+  let t_long_num = "1"
+  let t_ln_i = 0
+  while t_ln_i < 129
+    set t_long_num to t_long_num + "0"
+    set t_ln_i to t_ln_i + 1
+  end
+  expect Lsp.json_parse(t_long_num) is nothing to be yes
+  let t_long_frac = "0."
+  let t_lf_i = 0
+  while t_lf_i < 129
+    set t_long_frac to t_long_frac + "1"
+    set t_lf_i to t_lf_i + 1
+  end
+  expect Lsp.json_parse(t_long_frac) is nothing to be yes
+  let t_long_exp = "1e"
+  let t_le_i = 0
+  while t_le_i < 127
+    set t_long_exp to t_long_exp + "1"
+    set t_le_i to t_le_i + 1
+  end
+  expect Lsp.json_parse(t_long_exp) is nothing to be yes
+  expect Lsp.json_parse("-" + t_long_num) is nothing to be yes
+  expect Lsp.json_parse("90071992547409910e-1") is not nothing to be yes
+
+  // Duplicate keys are rejected strictly, including exact FNV-1a collisions.
+  expect Lsp.json_parse("{\"6w8m2em56pc6\":1,\"v24n2td3ejfl\":2}") is not nothing to be yes
+  expect Lsp.json_parse("{\"6w8m2em56pc6\":1,\"6w8m2em56pc6\":2}") is nothing to be yes
+  expect Lsp.json_parse("{\"a\":1,\"a\":2}") is nothing to be yes
+  // Wide and long-shared-prefix objects fail closed without quadratic scans.
+  let t_wide = "{"
+  let t_w_i = 0
+  while t_w_i < 300
+    if t_w_i > 0 then
+      set t_wide to t_wide + ","
+    end
+    set t_wide to t_wide + "\"shared_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_" + to_text(t_w_i) + "\":" + to_text(t_w_i)
+    set t_w_i to t_w_i + 1
+  end
+  expect Lsp.json_parse(t_wide + "}") is not nothing to be yes
+  expect Lsp.json_parse(t_wide + ",\"shared_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_0\":1}") is nothing to be yes
+  let t_over = "{"
+  let t_o_i = 0
+  while t_o_i < 4097
+    if t_o_i > 0 then
+      set t_over to t_over + ","
+    end
+    set t_over to t_over + "\"k" + to_text(t_o_i) + "\":0"
+    set t_o_i to t_o_i + 1
+  end
+  expect Lsp.json_parse(t_over + "}") is nothing to be yes
+
+  // ---------------------------------------------------------------------
+  // Byte-correct LSP framing and bounded decode.
+  // ---------------------------------------------------------------------
+  let t_frame = Lsp.encode_frame("{\"a\":1}")
+  expect t_frame to be "Content-Length: 7\r\n\r\n{\"a\":1}"
+  expect Lsp.decode_frame(t_frame) to be "{\"a\":1}"
+  expect Lsp.decode_frame_status(t_frame).status to be "complete"
+  let t_utf8_payload = "{\"s\":\"" + t_emoji + "\"}"
+  let t_utf8_frame = Lsp.encode_frame(t_utf8_payload)
+  expect length of bytes.from_text(t_utf8_frame) to be 34
+  expect Lsp.decode_frame(t_utf8_frame) to be t_utf8_payload
+  expect Lsp.decode_frame("Content-Length: 999\r\n\r\n{}") is nothing to be yes
+  expect Lsp.decode_frame("Content-Length: -1\r\n\r\n{}") is nothing to be yes
+  expect Lsp.decode_frame("bad\r\n\r\n{}") is nothing to be yes
+  expect Lsp.encode_frame(123) is nothing to be yes
+  let t_ascii_frame = "Content-Length: 2\r\n\r\n{}"
+  let t_split_i = 1
+  while t_split_i < length of t_ascii_frame
+    let t_split_dec = Lsp.decode_frames(text.slice(t_ascii_frame, 0, t_split_i))
+    expect t_split_dec.status to be "partial"
+    expect t_split_dec.consumed to be 0
+    set t_split_i to t_split_i + 1
+  end
+  let t_two = t_ascii_frame + t_ascii_frame
+  let t_two_dec = Lsp.decode_frames(t_two)
+  expect t_two_dec.status to be "complete"
+  expect length of t_two_dec.frames to be 2
+  expect Lsp.decode_frames_bounded(t_two, 4).status to be "error"
+  expect Lsp.decode_frames_bounded(t_two, 100).status to be "complete"
+  expect Lsp.decode_frames_bounded(t_two, 0).status to be "error"
+  // Case-insensitive headers, extra headers, strict header syntax/limits.
+  expect Lsp.decode_frame("content-length: 2\r\n\r\n{}") to be "{}"
+  expect Lsp.decode_frame("Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nX-Extra: yes\r\nContent-Length: 2\r\n\r\n{}") to be "{}"
+  expect Lsp.decode_frame("Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}") is nothing to be yes
+  expect Lsp.decode_frame(" Content-Length: 2\r\n\r\n{}") is nothing to be yes
+  expect Lsp.decode_frame("Content-Length: 2 \r\n\r\n{}") is nothing to be yes
+  expect Lsp.decode_frame("Content-Length: 999999999999999999999999\r\n\r\n{}") is nothing to be yes
+  expect Lsp.decode_frame("Content-Length: " + bytes.text([239, 188, 146]) + "\r\n\r\n{}") is nothing to be yes
+  let t_trail_dec = Lsp.decode_frames(t_ascii_frame + "junk")
+  expect t_trail_dec.status to be "partial"
+  expect t_trail_dec.consumed to be 23
+  expect length of t_trail_dec.frames to be 1
+  let t_trail_fs = Lsp.decode_frame_status(t_ascii_frame + "junk")
+  expect t_trail_fs.status to be "error"
+  expect t_trail_fs.consumed to be 23
+  expect t_trail_fs.payload is nothing to be yes
+  let t_part_hdr = Lsp.decode_frame_status("Content-Len")
+  expect t_part_hdr.status to be "partial"
+  expect t_part_hdr.consumed to be 0
+  expect t_part_hdr.payload is nothing to be yes
+  let t_part_body = Lsp.decode_frame_status("Content-Length: 5\r\n\r\nab")
+  expect t_part_body.status to be "partial"
+  expect t_part_body.consumed to be 0
+  expect Lsp.decode_frames_status(t_ascii_frame).status to be "complete"
+  expect Lsp.decode_frames_bounded(t_two, -1).status to be "error"
+  expect Lsp.decode_frames_bounded("bad\r\n\r\n{}", 32).status to be "error"
+  expect Lsp.decode_frames_bounded("bad", 4).status to be "partial"
+
+  // ---------------------------------------------------------------------
+  // Lifecycle, JSON-RPC validation, initialize/shutdown/exit.
+  // ---------------------------------------------------------------------
+  let t_pre_shutdown = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\"}")
+  expect t_contains(t_pre_shutdown.response, "-32002") to be yes
+  let t_pre_notif = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{}}")
+  expect t_pre_notif.response is nothing to be yes
+
+  expect t_contains(Lsp.handle_json(Lsp.new_state(), "{bad").response, "-32700") to be yes
+  expect t_contains(Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"initialize\"}").response, "-32600") to be yes
+  let t_init_res = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  expect t_contains(t_init_res.response, "\"id\":\"abc\"") to be yes
+  expect t_init_res.state.initialized to be yes
+  expect t_init_res.state.client_ready to be no
+  let t_ready_res = Lsp.handle_json(t_init_res.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  expect t_ready_res.response is nothing to be yes
+  expect t_ready_res.state.client_ready to be yes
+
+  // Complete initialize response shape and capability negotiation.
+  let t_init_obj = Lsp.json_parse(t_init_res.response)
+  expect t_jget(t_init_obj, "jsonrpc").s to be "2.0"
+  expect t_jget(t_init_obj, "id").s to be "abc"
+  let t_init_result = t_jget(t_init_obj, "result")
+  let t_init_caps = t_jget(t_init_result, "capabilities")
+  let t_init_sync = t_jget(t_init_caps, "textDocumentSync")
+  expect t_jget(t_init_sync, "openClose").b to be yes
+  expect t_jget(t_init_sync, "change").n to be 1
+  expect t_jget(t_init_caps, "positionEncoding").s to be "utf-16"
+  let t_init_si = t_jget(t_init_result, "serverInfo")
+  expect t_jget(t_init_si, "name").s to be "rb-lsp"
+  expect t_jget(t_init_si, "version").s to be "0.1.0"
+
+  let t_no_params = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"unknown/method\",\"params\":{}}")
+  expect t_contains(t_no_params.response, "-32601") to be yes
+  let t_bad_params = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/method\",\"params\":7}")
+  expect t_contains(t_bad_params.response, "-32602") to be yes
+  let t_np_obj = Lsp.json_parse(t_no_params.response)
+  expect t_jget(t_np_obj, "jsonrpc").s to be "2.0"
+  expect t_jget(t_np_obj, "id").n to be 2
+  expect t_jget(t_jget(t_np_obj, "error"), "code").n to be -32601
+  let t_bp_obj = Lsp.json_parse(t_bad_params.response)
+  expect t_jget(t_bp_obj, "id").n to be 3
+  expect t_jget(t_jget(t_bp_obj, "error"), "code").n to be -32602
+  let t_parse_err = Lsp.handle_json(Lsp.new_state(), "{bad")
+  let t_pe_obj = Lsp.json_parse(t_parse_err.response)
+  expect t_jget(t_pe_obj, "id").kind to be "null"
+  expect t_jget(t_jget(t_pe_obj, "error"), "code").n to be -32700
+  let t_inv_req_id = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"1.0\",\"id\":\"req-1\",\"method\":\"shutdown\"}")
+  let t_irid_obj = Lsp.json_parse(t_inv_req_id.response)
+  expect t_jget(t_irid_obj, "id").s to be "req-1"
+  expect t_jget(t_jget(t_irid_obj, "error"), "code").n to be -32600
+  let t_bad_ids = ["true", "{}", "[]", "1.5", "9007199254740992"]
+  for each t_bid_lit in t_bad_ids
+    let t_bid_res = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":" + t_bid_lit + ",\"method\":\"shutdown\"}")
+    let t_bid_obj = Lsp.json_parse(t_bid_res.response)
+    expect t_jget(t_bid_obj, "id").kind to be "null"
+    expect t_jget(t_jget(t_bid_obj, "error"), "code").n to be -32600
+  end
+  let t_null_id_res = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"shutdown\",\"params\":null}")
+  let t_nid_obj = Lsp.json_parse(t_null_id_res.response)
+  expect t_jget(t_nid_obj, "id").kind to be "null"
+  expect t_jget(t_nid_obj, "result").kind to be "null"
+  let t_unknown_notif = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"method\":\"unknown/method\"}")
+  expect t_unknown_notif.response is nothing to be yes
+  let t_dup_init = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{}}")
+  let t_di_obj = Lsp.json_parse(t_dup_init.response)
+  expect t_jget(t_di_obj, "id").n to be 2
+  expect t_jget(t_jget(t_di_obj, "error"), "code").n to be -32600
+  let t_bad_init_params = ["7", "[]", "\"x\"", "true"]
+  for each t_bip in t_bad_init_params
+    let t_bip_res = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\",\"params\":" + t_bip + "}")
+    let t_bip_obj = Lsp.json_parse(t_bip_res.response)
+    expect t_jget(t_bip_obj, "id").n to be 3
+    expect t_jget(t_jget(t_bip_obj, "error"), "code").n to be -32602
+    expect t_bip_res.state.initialized to be no
+  end
+
+  let t_shut_res = Lsp.handle_json(t_ready_res.state, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"shutdown\"}")
+  expect t_contains(t_shut_res.response, "\"result\":null") to be yes
+  expect t_shut_res.state.shutdown to be yes
+  let t_init_after_shut = Lsp.handle_json(t_shut_res.state, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let t_ias_obj = Lsp.json_parse(t_init_after_shut.response)
+  expect t_jget(t_ias_obj, "id").n to be 6
+  expect t_jget(t_jget(t_ias_obj, "error"), "code").n to be -32600
+  expect t_init_after_shut.state.shutdown to be yes
+  let t_exit_res = Lsp.handle_json(t_shut_res.state, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}")
+  expect t_exit_res.response is nothing to be yes
+  expect t_exit_res.state.exited to be yes
+  let t_after_exit = Lsp.handle_json(t_exit_res.state, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"initialize\",\"params\":{}}")
+  expect t_after_exit.response is nothing to be yes
+  expect t_after_exit.state.exited to be yes
+
+  // Batch requests produce a batch response; all-notification batch is silent.
+  let t_batch = Lsp.handle_json(Lsp.new_state(), "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\",\"params\":null}]")
+  expect t_batch.response is not nothing to be yes
+  expect text.slice(t_batch.response, 0, 1) to be "["
+  let t_batch_notif = Lsp.handle_json(Lsp.new_state(), "[{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}]")
+  expect t_batch_notif.response is nothing to be yes
+  let t_empty_batch = Lsp.handle_json(Lsp.new_state(), "[]")
+  let t_eb_obj = Lsp.json_parse(t_empty_batch.response)
+  expect t_jget(t_eb_obj, "id").kind to be "null"
+  expect t_jget(t_jget(t_eb_obj, "error"), "code").n to be -32600
+  let t_mixed_batch = Lsp.handle_json(t_ready_res.state, "[{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"unknown/method\"},{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"},7]")
+  let t_mb_obj = Lsp.json_parse(t_mixed_batch.response)
+  expect t_mb_obj.kind to be "array"
+  expect length of t_mb_obj.xs to be 2
+  let t_mb_0 = t_mb_obj.xs[0]
+  let t_mb_1 = t_mb_obj.xs[1]
+  expect t_jget(t_mb_0, "id").n to be 11
+  expect t_jget(t_jget(t_mb_0, "error"), "code").n to be -32601
+  expect t_jget(t_mb_1, "id").kind to be "null"
+  expect t_jget(t_jget(t_mb_1, "error"), "code").n to be -32600
+  let t_batch_ids = Lsp.handle_json(t_ready_res.state, "[{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"},{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"shutdown\",\"params\":null}]")
+  let t_bi_obj = Lsp.json_parse(t_batch_ids.response)
+  expect t_bi_obj.kind to be "array"
+  expect length of t_bi_obj.xs to be 1
+  let t_bi_0 = t_bi_obj.xs[0]
+  expect t_jget(t_bi_0, "id").n to be 21
+  expect t_jget(t_bi_0, "result").kind to be "null"
+
+  // ---------------------------------------------------------------------
+  // Public handle_frame/handle_stream end-to-end.
+  // ---------------------------------------------------------------------
+  let t_fr_init = Lsp.handle_frame(Lsp.new_state(), Lsp.encode_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}"))
+  expect t_fr_init.status to be "complete"
+  expect t_fr_init.state.initialized to be yes
+  expect Lsp.decode_frame(t_fr_init.response) is not nothing to be yes
+  let t_fr_badjson = Lsp.handle_frame(t_fr_init.state, "Content-Length: 4\r\n\r\n{bad")
+  expect t_fr_badjson.status to be "complete"
+  expect t_contains(Lsp.decode_frame(t_fr_badjson.response), "-32700") to be yes
+  let t_fr_bad = Lsp.handle_frame(t_fr_init.state, "Content-Length: nope\r\n\r\n{}")
+  expect t_fr_bad.status to be "error"
+  expect t_fr_bad.response is not nothing to be yes
+  let t_fr_part = Lsp.handle_stream(t_fr_init.state, "Content-Length: 2\r\n\r\n{")
+  expect t_fr_part.status to be "partial"
+  expect t_fr_part.consumed to be 0
+  let t_fr_cap = Lsp.handle_frame(t_fr_init.state, Lsp.encode_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\",\"params\":null}"))
+  expect t_fr_cap.status to be "complete"
+
+  // ---------------------------------------------------------------------
+  // Documents, canonical URIs, and incremental UTF-16 range edits.
+  // ---------------------------------------------------------------------
+  let t_st = t_init_state()
+  let t_doc_uri = "file:///workspace/a.rbl"
+  let t_open = Lsp.handle_json(t_st, t_open_msg(t_doc_uri, "redblue", 1, "hello"))
+  expect t_open.response is nothing to be yes
+  let t_doc = Lsp.lookup_document(t_open.state, t_doc_uri)
+  expect t_doc is not nothing to be yes
+  expect t_doc.text to be "hello"
+  expect t_doc.version to be 1
+  expect Lsp.lookup_document(t_open.state, "file:///workspace/../workspace/a.rbl") is nothing to be yes
+  expect Lsp.lookup_document(t_open.state, "file:///workspace/%2e%2e/a.rbl") is nothing to be yes
+  expect Lsp.lookup_document(t_open.state, "not-a-uri") is nothing to be yes
+
+  // Full replacement and monotonic versions.
+  let t_full = Lsp.handle_json(t_open.state, t_change_full_msg(t_doc_uri, 2, "a" + t_emoji + "b"))
+  expect Lsp.lookup_document(t_full.state, t_doc_uri).text to be "a" + t_emoji + "b"
+  let t_stale = Lsp.handle_json(t_full.state, t_change_full_msg(t_doc_uri, 2, "stale"))
+  expect Lsp.lookup_document(t_stale.state, t_doc_uri).text to be "a" + t_emoji + "b"
+
+  // UTF-16 replacement of an astral emoji: chars 1..3 cover two code units.
+  let t_emoji_edit = Lsp.handle_json(t_full.state, t_change_range_msg(t_doc_uri, 3, 0, 1, 0, 3, "X"))
+  expect Lsp.lookup_document(t_emoji_edit.state, t_doc_uri).text to be "aXb"
+  // Split surrogate position (char 2) is rejected, state unchanged.
+  let t_split_open = Lsp.handle_json(t_st, t_open_msg("file:///workspace/e.rbl", "redblue", 1, "a" + t_emoji + "b"))
+  let t_split_edit = Lsp.handle_json(t_split_open.state, t_change_range_msg("file:///workspace/e.rbl", 2, 0, 2, 0, 3, "Z"))
+  expect Lsp.lookup_document(t_split_edit.state, "file:///workspace/e.rbl").text to be "a" + t_emoji + "b"
+  expect Lsp.lookup_document(t_split_edit.state, "file:///workspace/e.rbl").version to be 1
+  // rangeLength mismatch rejected; matching rangeLength accepted.
+  let t_rl_bad = Lsp.handle_json(t_emoji_edit.state, t_change_range_len_msg(t_doc_uri, 4, 0, 0, 0, 1, 9, "Q"))
+  expect Lsp.lookup_document(t_rl_bad.state, t_doc_uri).text to be "aXb"
+  let t_rl_ok = Lsp.handle_json(t_emoji_edit.state, t_change_range_len_msg(t_doc_uri, 4, 0, 0, 0, 1, 1, "Q"))
+  expect Lsp.lookup_document(t_rl_ok.state, t_doc_uri).text to be "QXb"
+
+  // Reversed out-of-range ranges must be rejected before clamping, never
+  // turned into EOF insertions (both notification and request paths).
+  let t_inv1 = Lsp.handle_json(t_rl_ok.state, t_change_range_msg(t_doc_uri, 5, 5, 0, 3, 0, "X"))
+  expect Lsp.lookup_document(t_inv1.state, t_doc_uri).text to be "QXb"
+  expect Lsp.lookup_document(t_inv1.state, t_doc_uri).version to be 4
+  let t_inv2 = Lsp.handle_json(t_rl_ok.state, t_change_range_msg(t_doc_uri, 5, 9, 5, 9, 2, "Y"))
+  expect Lsp.lookup_document(t_inv2.state, t_doc_uri).text to be "QXb"
+  let t_inv3 = Lsp.handle_json(t_rl_ok.state, t_change_range_msg(t_doc_uri, 5, 0, 2, 0, 1, "Z"))
+  expect Lsp.lookup_document(t_inv3.state, t_doc_uri).text to be "QXb"
+  let t_inv_req = Lsp.handle_json(t_rl_ok.state, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" + t_esc(t_doc_uri) + "\",\"version\":5},\"contentChanges\":[{\"range\":{\"start\":{\"line\":5,\"character\":0},\"end\":{\"line\":3,\"character\":0}},\"text\":\"x\"}]}}")
+  expect t_contains(t_inv_req.response, "\"id\":8") to be yes
+  expect t_contains(t_inv_req.response, "-32602") to be yes
+  expect Lsp.lookup_document(t_inv_req.state, t_doc_uri).text to be "QXb"
+  // Negative positions are rejected.
+  let t_neg = Lsp.handle_json(t_rl_ok.state, t_change_range_msg(t_doc_uri, 5, -1, 0, 0, 0, "N"))
+  expect Lsp.lookup_document(t_neg.state, t_doc_uri).text to be "QXb"
+  // Non-inverted out-of-range range clamps to EOF.
+  let t_oob = Lsp.handle_json(t_rl_ok.state, t_change_range_msg(t_doc_uri, 5, 99, 0, 99, 0, "!"))
+  expect Lsp.lookup_document(t_oob.state, t_doc_uri).text to be "QXb!"
+
+  // didClose removes the document; multi-change application is sequential.
+  let t_close = Lsp.handle_json(t_oob.state, t_close_msg(t_doc_uri))
+  expect Lsp.lookup_document(t_close.state, t_doc_uri) is nothing to be yes
+  let t_multi = Lsp.handle_json(t_close.state, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/m.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"ab\"}}}")
+  let t_multi2 = Lsp.handle_json(t_multi.state, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/m.rbl\",\"version\":2},\"contentChanges\":[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":1}},\"text\":\"X\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"text\":\"Y\"}]}}")
+  expect Lsp.lookup_document(t_multi2.state, "file:///workspace/m.rbl").text to be "YXb"
+
+  // Missing documents / wrong URI types / malformed params are contained.
+  let t_bad_change = Lsp.handle_json(t_st, t_change_full_msg("file:///workspace/missing.rbl", 2, "x"))
+  expect Lsp.lookup_document(t_bad_change.state, "file:///workspace/missing.rbl") is nothing to be yes
+  expect Lsp.lookup_document(t_st, nothing) is nothing to be yes
+  expect Lsp.lookup_document(t_st, 42) is nothing to be yes
+  let t_bad_open = Lsp.handle_json(t_st, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///x.rbl\",\"version\":1,\"text\":\"x\"}}}")
+  expect Lsp.lookup_document(t_bad_open.state, "file:///x.rbl") is nothing to be yes
+
+  // ---------------------------------------------------------------------
+  // Malformed state / token tampering fails closed through public API.
+  // ---------------------------------------------------------------------
+  let t_tamper = t_init_state()
+  set t_tamper.validation_token to "rb-lsp-tok-v3-forged.0000000000000000000000000000000000000000000000000000000000000000"
+  expect Lsp.lookup_document(t_tamper, t_doc_uri) is nothing to be yes
+  // Malformed credential/crypto state types and truncated/non-hex MACs fail
+  // closed without throwing through public entrypoints.
+  let t_long_tok = "rb-lsp-tok-v3-"
+  let t_lt_i = 0
+  while t_lt_i < 300
+    set t_long_tok to t_long_tok + "a"
+    set t_lt_i to t_lt_i + 1
+  end
+  let t_bad_tokens = [nothing, 123, yes, "", "rb-lsp-tok-v3-", "rb-lsp-tok-v3-a.nothex", t_long_tok]
+  for each t_bt in t_bad_tokens
+    let t_bt_state = t_init_state()
+    set t_bt_state.validation_token to t_bt
+    expect Lsp.lookup_document(t_bt_state, t_doc_uri) is nothing to be yes
+    let t_bt_h = Lsp.handle_json(t_bt_state, t_open_msg(t_doc_uri, "redblue", 1, "x"))
+    expect Lsp.lookup_document(t_bt_h.state, t_doc_uri) is nothing to be yes
+  end
+  let t_bad_digest = t_init_state()
+  set t_bad_digest.validation_docs_digest to "zzzz"
+  expect Lsp.lookup_document(t_bad_digest, t_doc_uri) is nothing to be yes
+  let t_bad_gen = t_init_state()
+  set t_bad_gen.validation_generation to -1
+  expect Lsp.lookup_document(t_bad_gen, t_doc_uri) is nothing to be yes
+  let t_bad_bool = t_init_state()
+  set t_bad_bool.initialized to "yes"
+  expect Lsp.lookup_document(t_bad_bool, t_doc_uri) is nothing to be yes
+  let t_tamper_h = Lsp.handle_json(t_tamper, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+  expect t_tamper_h.response is not nothing to be yes
+  let t_tamper_f = Lsp.handle_frame(t_tamper, Lsp.encode_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\",\"params\":null}"))
+  expect t_tamper_f.status to be "error"
+
+  let t_tamper2 = t_init_state()
+  set t_tamper2.total_bytes to 999999
+  expect Lsp.lookup_document(t_tamper2, t_doc_uri) is nothing to be yes
+  let t_tamper3 = t_init_state()
+  set t_tamper3.client_ready to no
+  expect Lsp.lookup_document(t_tamper3, t_doc_uri) is nothing to be yes
+  let t_tamper4 = t_init_state()
+  set t_tamper4.position_encoding to "utf-32"
+  expect Lsp.lookup_document(t_tamper4, t_doc_uri) is nothing to be yes
+  let t_tamper5 = t_init_state()
+  set t_tamper5.documents to "not-a-list"
+  expect Lsp.lookup_document(t_tamper5, t_doc_uri) is nothing to be yes
+  expect Lsp.handle_message(t_tamper5, Lsp.json_parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}")).response is not nothing to be yes
+
+  // Forged/empty token copied between live states must not authenticate.
+  let t_live_a = t_init_state()
+  let t_live_b = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}").state
+  set t_live_b.validation_token to t_live_a.validation_token
+  expect Lsp.lookup_document(t_live_b, t_doc_uri) is nothing to be yes
+  let t_live_c = t_init_state()
+  set t_live_c.validation_token to ""
+  expect Lsp.lookup_document(t_live_c, t_doc_uri) is nothing to be yes
+
+  // Malformed messages/trees never throw through public entrypoints.
+  let t_safe = t_init_state()
+  let t_null_reply = Lsp.handle_message(t_safe, nothing)
+  expect t_null_reply.response is not nothing to be yes
+  let t_num_reply = Lsp.handle_message(t_safe, 123)
+  expect t_num_reply.response is not nothing to be yes
+  let t_bad_tree = Lsp.json_parse("{\"x\":{\"y\":[1,2,3]}}")
+  let t_bad_tree_res = Lsp.handle_message(Lsp.new_state(), t_bad_tree)
+  expect t_bad_tree_res.state.initialized to be no
+  expect t_bad_tree_res.response is not nothing to be yes
+
+  give yes
+end

@@ -1,0 +1,15 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: kind cache sentinel cannot bypass validation"
+    import TreeSitterRedblue
+    // A node whose kind equals the old empty-record sentinel must still be
+    // rejected by tree_valid, matching node_valid.
+    set sentinel_node to {id: 0, kind: {}, named: yes, start_byte: 0, end_byte: 1}
+    expect TreeSitterRedblue.node_valid(sentinel_node) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [sentinel_node]}) to be no
+    // Also exercise sentinel-shaped kind after a valid cached kind.
+    set valid_node to TreeSitterRedblue.node(0, "call", yes, 0, 1)
+    expect TreeSitterRedblue.tree_valid({nodes: [valid_node, {id: 1, kind: {}, named: yes, start_byte: 2, end_byte: 3}]}) to be no
+end
+

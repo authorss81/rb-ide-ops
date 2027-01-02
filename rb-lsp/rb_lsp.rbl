@@ -1,0 +1,2177 @@
+// rb-lsp — public LSP 3.17 daemon API facade.
+// Internal implementation and secret/capability state are module-private; the
+// public surface exposes only documented LSP entrypoints plus read-only,
+// secret-free deterministic diagnostics/self-tests (state_digest_scan_count,
+// entropy_gate_selftest, cache_recovery_selftest) that cannot mint tokens,
+// enable production mode, or mutate state.  Every public entrypoint has a
+// top-level exception boundary so malformed states, trees, frames, or runtime
+// failures can never escape as an uncaught daemon crash.
+
+module rb_lsp
+
+private to rb_lsp_meta_notification(v_meta)
+  let v_mn_out = no
+  try
+    if v_meta is not nothing then
+      if v_meta.notification is yes then
+        set v_mn_out to yes
+      end
+    end
+  catch
+    set v_mn_out to no
+  end
+  give v_mn_out
+end
+private to rb_lsp_meta_reply_id(v_meta)
+  let v_mr_out = nothing
+  try
+    if v_meta is not nothing then
+      set v_mr_out to v_meta.reply_id
+    end
+  catch
+    set v_mr_out to nothing
+  end
+  give v_mr_out
+end
+private to rb_lsp_closed_state()
+  give {
+    initialized: no,
+    shutdown: no,
+    exited: no,
+    documents: [],
+    total_bytes: 0,
+    total_uri_bytes: 0,
+    total_language_bytes: 0,
+    boundary_validated: no,
+    validation_generation: 0,
+    validation_token: "",
+    validation_nonce: "",
+    validation_docs_digest: nothing,
+    position_encoding: "utf-16",
+    client_ready: no,
+    session_id: ""
+  }
+end
+private to rb_lsp_is_closed_state(cs_v)
+  // Exact canonical closed-state sentinel predicate.  The sentinel is a valid
+  // fail-closed public state (so projection is idempotent) but is never
+  // treated as authenticated by the internal boundary (boundary_validated no).
+  let cs_ok = no
+  try
+    if rb_lsp_is_record(cs_v) then
+      if cs_v.initialized is no and cs_v.shutdown is no and cs_v.exited is no and cs_v.client_ready is no and cs_v.boundary_validated is no and cs_v.total_bytes is 0 and cs_v.total_uri_bytes is 0 and cs_v.total_language_bytes is 0 and cs_v.validation_generation is 0 and cs_v.validation_token is "" and cs_v.validation_nonce is "" and cs_v.validation_docs_digest is nothing and cs_v.position_encoding is "utf-16" and cs_v.session_id is "" and rb_lsp_is_list(cs_v.documents) and (length of cs_v.documents) is 0 then
+        set cs_ok to yes
+      end
+    end
+  catch
+    set cs_ok to no
+  end
+  give cs_ok
+end
+private to rb_lsp_error_fallback(v_id, v_code, v_msg)
+  // Never let fallback serialization itself escape or return a non-text /
+  // empty / malformed result.  Arbitrary integer JSON-RPC error codes and
+  // bounded UTF-8 messages are preserved instead of being collapsed to
+  // -32603 Internal error; invalid values degrade only that member.
+  import rb_lsp_internal as Core
+  let v_floor = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}"
+  let efb_out = v_floor
+  try
+    let v_id_text = "null"
+    if v_id is not nothing then
+      let v_kind = v_id.kind
+      if v_kind is "string" or v_kind is "number" or v_kind is "null" then
+        let v_id_enc = Core.json_encode(v_id)
+        // Defense-in-depth: reply ids are bounded at metadata extraction, but
+        // the fallback encoder also caps them so a forged/aliased id can never
+        // amplify a single error response.
+        if v_id_enc is not nothing and length of v_id_enc > 0 and length of v_id_enc <= 1024 then
+          let v_id_enc_bytes = 1025
+          try
+            set v_id_enc_bytes to length of bytes.from_text(v_id_enc)
+          catch
+            set v_id_enc_bytes to 1025
+          end
+          if v_id_enc_bytes > 0 and v_id_enc_bytes <= 1024 then
+            set v_id_text to v_id_enc
+          end
+        end
+      end
+    end
+    // Never call unqualified builtins (e.g. to_text) here: caller bindings
+    // are dynamically resolved and could hijack the public error path.
+    // Encode code/message as typed JSON nodes through the Core encoder so
+    // escaping and UTF-8 validation stay on the lexically resolved path.
+    let v_code_num = -32603
+    try
+      if (v_code - v_code) is 0 and v_code is math.floor(v_code) and v_code >= -9007199254740991 and v_code <= 9007199254740991 then
+        set v_code_num to v_code
+      end
+    catch
+      set v_code_num to -32603
+    end
+    let v_code_node = {kind: "number", b: no, n: v_code_num, s: "", xs: [], fs: []}
+    let v_code_text = Core.json_encode(v_code_node)
+    if v_code_text is nothing or length of v_code_text <= 0 or length of v_code_text > 64 then
+      set v_code_num to -32603
+      set v_code_text to "-32603"
+    end
+    let v_msg_text = "Internal error"
+    try
+      let v_msg_len = length of v_msg
+      if v_msg_len <= 65536 then
+        set v_msg_text to v_msg
+      end
+    catch
+      set v_msg_text to "Internal error"
+    end
+    let v_msg_node = {kind: "string", b: no, n: 0, s: v_msg_text, xs: [], fs: []}
+    let v_msg_json = Core.json_encode(v_msg_node)
+    if v_msg_json is nothing or length of v_msg_json <= 0 or length of v_msg_json > 400000 then
+      set v_msg_json to "\"Internal error\""
+    end
+    let v_cand = "{\"jsonrpc\":\"2.0\",\"id\":" + v_id_text + ",\"error\":{\"code\":" + v_code_text + ",\"message\":" + v_msg_json + "}}"
+    let v_cand_bytes = 1048577
+    try
+      set v_cand_bytes to length of bytes.from_text(v_cand)
+    catch
+      set v_cand_bytes to 1048577
+    end
+    if v_cand_bytes > 0 and v_cand_bytes <= 1048576 then
+      let v_checked = Core.json_parse(v_cand)
+      if v_checked is not nothing then
+        set efb_out to v_cand
+      end
+    end
+  catch
+    set efb_out to v_floor
+  end
+  give efb_out
+end
+private to rb_lsp_reply_id_bounded(rib_id)
+  // Bound JSON-RPC reply ids during metadata extraction so one forged id can
+  // never be aliased across a batch to amplify fallback serialization.  Only
+  // scalar ids whose canonical JSON encoding is <= 1024 bytes are retained.
+  import rb_lsp_internal as Core
+  let rib_ok = no
+  try
+    if rb_lsp_is_record(rib_id) then
+      let rib_k = rib_id.kind
+      if rib_k is "null" then
+        set rib_ok to yes
+      else
+        if rib_k is "string" then
+          let rib_s = rib_id.s
+          if rb_lsp_is_text(rib_s) and rb_lsp_utf8_len(rib_s, 1024) >= 0 then
+            let rib_enc = Core.json_encode(rib_id)
+            if rib_enc is not nothing and length of rib_enc > 0 then
+              let rib_eb = 1025
+              try
+                set rib_eb to length of bytes.from_text(rib_enc)
+              catch
+                set rib_eb to 1025
+              end
+              if rib_eb > 0 and rib_eb <= 1024 then
+                set rib_ok to yes
+              end
+            end
+          end
+        else
+          if rib_k is "number" then
+            let rib_n = rib_id.n
+            let rib_s = rib_id.s
+            if rb_lsp_is_number(rib_n) and (rib_n - rib_n) is 0 and rib_n is math.floor(rib_n) and rib_n >= -9007199254740991 and rib_n <= 9007199254740991 and rb_lsp_is_text(rib_s) and length of rib_s > 0 and length of rib_s <= 128 then
+              let rib_canon = Core.canonical_number_text(rib_n)
+              if rb_lsp_is_text(rib_canon) and rib_s is rib_canon then
+                set rib_ok to yes
+              end
+            end
+          end
+        end
+      end
+    end
+  catch
+    set rib_ok to no
+  end
+  give rib_ok
+end
+private to rb_lsp_reply_id_encoded_len(rie_id)
+  // Return canonical JSON encoded byte length for a bounded reply id, or -1.
+  // Mirrors `rb_lsp_reply_id_bounded` while encoding the id only once on the
+  // batch metadata hot path.
+  import rb_lsp_internal as Core
+  let rie_out = -1
+  try
+    if rb_lsp_is_record(rie_id) then
+      let rie_k = rie_id.kind
+      let rie_ok = no
+      if rie_k is "null" then
+        set rie_ok to yes
+      else
+        if rie_k is "string" then
+          let rie_s = rie_id.s
+          if rb_lsp_is_text(rie_s) then
+            let rie_sl = rb_lsp_utf8_len(rie_s, 1024)
+            if rie_sl >= 0 then
+              set rie_ok to yes
+            end
+          end
+        else
+          if rie_k is "number" then
+            let rie_n = rie_id.n
+            let rie_s = rie_id.s
+            if rb_lsp_is_number(rie_n) and (rie_n - rie_n) is 0 and rie_n is math.floor(rie_n) and rie_n >= -9007199254740991 and rie_n <= 9007199254740991 and rb_lsp_is_text(rie_s) and length of rie_s > 0 and length of rie_s <= 128 then
+              let rie_canon = Core.canonical_number_text(rie_n)
+              if rb_lsp_is_text(rie_canon) and rie_s is rie_canon then
+                set rie_ok to yes
+              end
+            end
+          end
+        end
+      end
+      if rie_ok then
+        let rie_enc = Core.json_encode(rie_id)
+        if rie_enc is not nothing and rb_lsp_is_text(rie_enc) and length of rie_enc > 0 then
+          let rie_n2 = rb_lsp_utf8_len(rie_enc, 1024)
+          if rie_n2 > 0 and rie_n2 <= 1024 then
+            set rie_out to rie_n2
+          end
+        end
+      end
+    end
+  catch
+    set rie_out to -1
+  end
+  give rie_out
+end
+private to rb_lsp_meta_over_budget(mob_meta)
+  let mob_out = no
+  try
+    if mob_meta is not nothing and mob_meta.over_budget is yes then
+      set mob_out to yes
+    end
+  catch
+    set mob_out to no
+  end
+  give mob_out
+end
+private to rb_lsp_meta_over_cap(moc_meta)
+  let moc_out = no
+  try
+    if moc_meta is not nothing and moc_meta.over_cap is yes then
+      set moc_out to yes
+    end
+  catch
+    set moc_out to no
+  end
+  give moc_out
+end
+private to rb_lsp_meta_object_eval(rme_obj, rme_budget)
+  // Shared strict single-object classifier used by single-object, <=1024
+  // batch, over-cap batch and exception-fallback paths.  Bounds fields before
+  // scanning, rejects malformed field slots, rejects duplicate field names,
+  // bounds field-key length before sorting, bounds reply ids, and requires a
+  // real string-node method with a text `.s` payload.
+  let rme_out = {ok: no, notification: no, reply_id: nothing, fields: 0, id_invalid: no}
+  try
+    if not rb_lsp_is_record(rme_obj) then
+      give rme_out
+    end
+    if rme_obj.kind is not "object" then
+      give rme_out
+    end
+    let rme_fs = rme_obj.fs
+    if not rb_lsp_is_list(rme_fs) then
+      give rme_out
+    end
+    let rme_n = length of rme_fs
+    if rme_n > 4096 or rme_n > rme_budget then
+      give rme_out
+    end
+    let rme_keys = []
+    let rme_method_ok = no
+    let rme_has_id = no
+    let rme_first_id = nothing
+    let rme_i = 0
+    while rme_i < rme_n
+      let rme_f = rme_fs[rme_i]
+      if not rb_lsp_is_record(rme_f) then
+        set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+        give rme_out
+      end
+      let rme_k = rme_f.k
+      if not rb_lsp_is_text(rme_k) then
+        set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+        give rme_out
+      end
+      if rb_lsp_utf8_len(rme_k, 256) < 0 then
+        set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+        give rme_out
+      end
+      let rme_v = rme_f.v
+      if not rb_lsp_is_record(rme_v) then
+        set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+        give rme_out
+      end
+      append("rme_keys", rme_k)
+      if rme_k is "method" then
+        if rme_v.kind is "string" then
+          let rme_ms = rme_v.s
+          if rb_lsp_is_text(rme_ms) and rb_lsp_utf8_len(rme_ms, 256) >= 0 then
+            set rme_method_ok to yes
+          else
+            set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+            give rme_out
+          end
+        else
+          // Method present but not a JSON string node: malformed JSON-RPC slot.
+          set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+          give rme_out
+        end
+      else
+        if rme_k is "id" then
+          if not rme_has_id then
+            if rb_lsp_reply_id_bounded(rme_v) is yes then
+              set rme_first_id to rme_v
+            else
+              // Oversized/invalid id cannot be echoed in a bounded response;
+              // flag it so batch classification can still preserve sibling
+              // ids while this element receives a bounded null-id error.
+              set rme_out to {ok: no, notification: no, reply_id: nothing, fields: rme_n, id_invalid: yes}
+              give rme_out
+            end
+          end
+          set rme_has_id to yes
+        end
+      end
+      set rme_i to rme_i + 1
+    end
+    if length of rme_keys > 1 then
+      let rme_sorted = list.sort(rme_keys)
+      let rme_j = 1
+      while rme_j < length of rme_sorted
+        if rme_sorted[rme_j] is rme_sorted[rme_j - 1] then
+          set rme_out to {ok: no, notification: no, reply_id: rme_first_id, fields: rme_n}
+          give rme_out
+        end
+        set rme_j to rme_j + 1
+      end
+    end
+    let rme_notif = no
+    if rme_method_ok and not rme_has_id then
+      set rme_notif to yes
+    end
+    set rme_out to {ok: yes, notification: rme_notif, reply_id: rme_first_id, fields: rme_n}
+  catch
+    set rme_out to {ok: no, notification: no, reply_id: nothing, fields: 0}
+  end
+  give rme_out
+end
+private to rb_lsp_meta_classify_batch(mcb_node)
+  // Shared bounded batch classifier: enforces per-object and aggregate
+  // top-level field budgets (65536 fields covers 16384 four-field elements),
+  // rejects duplicate-field elements, and uses the exact same notification
+  // predicate for <=1024 and over-cap batches.  Reply-id/error envelopes are
+  // budgeted for every batch size and request ids are retained in `entries`
+  // even for over-budget/over-cap rejection so the facade can emit an
+  // array-shaped bounded error array preserving valid request ids instead of
+  // collapsing to one null-id object.  Over-cap batches are rejected before
+  // Core dispatch and never mutate state.
+  let mcb_out = {ok: no, notification: no, reply_id: nothing, batch: yes, entries: [], over_budget: no, over_cap: no}
+  try
+    if not rb_lsp_is_record(mcb_node) or mcb_node.kind is not "array" then
+      give mcb_out
+    end
+    let mcb_xs = mcb_node.xs
+    if not rb_lsp_is_list(mcb_xs) then
+      give mcb_out
+    end
+    let mcb_n = length of mcb_xs
+    if mcb_n is 0 or mcb_n > 16384 then
+      give mcb_out
+    end
+    let mcb_entries = []
+    let mcb_all_notif = yes
+    let mcb_total_fields = 0
+    let mcb_first_id = nothing
+    let mcb_meta_ok = yes
+    let mcb_struct_bad = no
+    let mcb_meta_invalid = no
+    let mcb_over_budget = no
+    let mcb_id_bytes = 0
+    let mcb_reply_count = 0
+    let mcb_i = 0
+    while mcb_i < mcb_n and not mcb_struct_bad and (65536 - mcb_total_fields) > 0
+      let mcb_cls = rb_lsp_meta_object_eval(mcb_xs[mcb_i], 65536 - mcb_total_fields)
+      if mcb_cls.ok is not yes then
+        if mcb_cls.id_invalid is yes then
+          // Oversized/invalid id: retain a bounded null-id error slot and
+          // keep classifying siblings so no valid request id is discarded.
+          set mcb_meta_ok to no
+          set mcb_meta_invalid to yes
+          set mcb_total_fields to mcb_total_fields + mcb_cls.fields
+          set mcb_all_notif to no
+          set mcb_reply_count to mcb_reply_count + 1
+          if (mcb_id_bytes + mcb_reply_count * 160 + 2) > 1048576 then
+            set mcb_over_budget to yes
+          end
+          append("mcb_entries", {notification: no, reply_id: nothing})
+        else
+          // Structurally malformed element: let Core dispatch emit per-element
+          // -32600 errors for this element and preserve sibling responses.
+          set mcb_meta_ok to no
+          set mcb_struct_bad to yes
+        end
+      else
+        set mcb_total_fields to mcb_total_fields + mcb_cls.fields
+        if mcb_cls.notification is yes then
+          append("mcb_entries", {notification: yes, reply_id: nothing})
+        else
+          set mcb_all_notif to no
+          let mcb_idb = rb_lsp_reply_id_encoded_len(mcb_cls.reply_id)
+          if mcb_idb < 1 then
+            // Oversized/invalid id cannot be echoed inside the bounded 1 MiB
+            // response.  Retain a null-id error slot for this element and
+            // preserve every other classified request id so the rejection is
+            // array-shaped instead of collapsing to one null-id object.
+            set mcb_meta_ok to no
+            set mcb_meta_invalid to yes
+            set mcb_reply_count to mcb_reply_count + 1
+            if (mcb_id_bytes + mcb_reply_count * 160 + 2) > 1048576 then
+              set mcb_over_budget to yes
+            end
+            append("mcb_entries", {notification: no, reply_id: nothing})
+          else
+            set mcb_id_bytes to mcb_id_bytes + mcb_idb
+            set mcb_reply_count to mcb_reply_count + 1
+            // Reserve canonical encoded id + error envelope for every
+            // request-bearing entry (including over-budget/over-cap batches)
+            // so the fallback can emit an array of bounded per-ID errors.
+            // Actual per-entry result sizes are budgeted in Core dispatch.
+            if (mcb_id_bytes + mcb_reply_count * 160 + 2) > 1048576 then
+              set mcb_over_budget to yes
+            end
+            append("mcb_entries", {notification: no, reply_id: mcb_cls.reply_id})
+            if mcb_first_id is nothing and mcb_cls.reply_id is not nothing then
+              set mcb_first_id to mcb_cls.reply_id
+            end
+          end
+        end
+      end
+      set mcb_i to mcb_i + 1
+    end
+    if mcb_meta_invalid then
+      // Reject pre-dispatch with an array-shaped bounded -32600 error per
+      // request-bearing entry, preserving all valid ids and using null only
+      // for elements whose id could not be safely bounded.
+      set mcb_out to {ok: no, notification: no, reply_id: nothing, batch: yes, entries: mcb_entries, over_budget: yes, over_cap: mcb_n > 1024}
+    else
+    if mcb_meta_ok then
+      if mcb_n > 1024 then
+        // Over-cap batches stay array-shaped on rejection and preserve every
+        // classified request id for bounded per-entry errors (notifications
+        // remain silent); dispatch never runs and state is untouched.
+        set mcb_out to {ok: no, notification: no, reply_id: nothing, batch: yes, entries: mcb_entries, over_budget: mcb_over_budget, over_cap: yes}
+      else
+        if mcb_over_budget then
+          set mcb_out to {ok: no, notification: no, reply_id: nothing, batch: yes, entries: mcb_entries, over_budget: yes, over_cap: no}
+        else
+          set mcb_out to {ok: yes, notification: mcb_all_notif, reply_id: mcb_first_id, batch: yes, entries: mcb_entries, over_budget: no, over_cap: no}
+        end
+      end
+    else
+      let mcb_is_over_cap = no
+      if mcb_n > 1024 then
+        set mcb_is_over_cap to yes
+      end
+      set mcb_out to {ok: no, notification: no, reply_id: nothing, batch: yes, entries: [], over_budget: mcb_over_budget, over_cap: mcb_is_over_cap}
+    end
+    end
+  catch
+    set mcb_out to {ok: no, notification: no, reply_id: nothing, batch: yes, entries: [], over_budget: no, over_cap: no}
+  end
+  give mcb_out
+end
+private to rb_lsp_meta_from_tree(v_node)
+  // Bounded, no-throw JSON-RPC metadata extraction implemented in the facade
+  // so the public exception boundary does not depend on raw internal hooks.
+  // Single, <=1024 batch and over-cap batch paths share one classifier.
+  let mft_out = {ok: no, notification: no, reply_id: nothing, batch: no, entries: [], over_budget: no, over_cap: no}
+  try
+    if v_node is not nothing and rb_lsp_is_record(v_node) then
+      let mft_kind = v_node.kind
+      if mft_kind is "object" then
+        let mft_cls = rb_lsp_meta_object_eval(v_node, 4096)
+        if mft_cls.ok is yes then
+          set mft_out to {ok: yes, notification: mft_cls.notification, reply_id: mft_cls.reply_id, batch: no, entries: [{notification: mft_cls.notification, reply_id: mft_cls.reply_id}], over_budget: no, over_cap: no}
+        else
+          set mft_out to {ok: no, notification: no, reply_id: mft_cls.reply_id, batch: no, entries: [], over_budget: no, over_cap: no}
+        end
+      else
+        if mft_kind is "array" then
+          set mft_out to rb_lsp_meta_classify_batch(v_node)
+        end
+      end
+    end
+  catch
+    let mft_is_arr = no
+    try
+      if v_node is not nothing and rb_lsp_is_record(v_node) and v_node.kind is "array" then
+        set mft_is_arr to yes
+      end
+    catch
+      set mft_is_arr to no
+    end
+    set mft_out to {ok: no, notification: no, reply_id: nothing, batch: mft_is_arr, entries: [], over_budget: no, over_cap: no}
+  end
+  give mft_out
+end
+private to rb_lsp_fallback_for_meta(fm_meta, fm_code, fm_msg)
+  // Build a bounded fallback response for exception paths.  Notification-only
+  // inputs and all-notification batches stay completely silent; mixed batches
+  // emit per-request error elements (never responses for notifications).
+  let fm_out = nothing
+  try
+    if rb_lsp_meta_notification(fm_meta) is yes then
+      give nothing
+    end
+    let fm_batch = no
+    try
+      if fm_meta.batch is yes then
+        set fm_batch to yes
+      end
+    catch
+      set fm_batch to no
+    end
+    if fm_batch then
+      let fm_entries = []
+      try
+        if rb_lsp_is_list(fm_meta.entries) then
+          set fm_entries to fm_meta.entries
+        end
+      catch
+        set fm_entries to []
+      end
+      let fm_count = length of fm_entries
+      // Every non-silent batch exception must keep JSON array shape.  Empty
+      // batches and batches with no request-bearing entries emit a single
+      // bounded fallback error element inside an array instead of collapsing
+      // to an object; request-bearing entries preserve their IDs up to the
+      // 1 MiB response budget (deterministic prefix if the full set cannot
+      // fit).
+      let fm_batch_error = rb_lsp_error_fallback(nothing, fm_code, fm_msg)
+      let fm_out_batch = "[" + fm_batch_error + "]"
+      if fm_count > 0 and fm_count <= 16384 then
+        let fm_parts = []
+        let fm_used = 2
+        let fm_budget = 1048576
+        let fm_too_big = no
+        let fm_i = 0
+        while fm_i < fm_count and not fm_too_big
+          let fm_e = fm_entries[fm_i]
+          let fm_skip = no
+          try
+            if fm_e.notification is yes then
+              set fm_skip to yes
+            end
+          catch
+            set fm_skip to no
+          end
+          if not fm_skip then
+            let fm_id = nothing
+            try
+              set fm_id to fm_e.reply_id
+            catch
+              set fm_id to nothing
+            end
+            let fm_part = rb_lsp_error_fallback(fm_id, fm_code, fm_msg)
+            let fm_plen = 1048577
+            try
+              set fm_plen to length of bytes.from_text(fm_part)
+            catch
+              set fm_plen to 1048577
+            end
+            if fm_plen <= 0 or fm_plen > fm_budget or (fm_used + fm_plen + 1) > fm_budget then
+              set fm_too_big to yes
+            else
+              append("fm_parts", fm_part)
+              set fm_used to fm_used + fm_plen + 1
+            end
+          end
+          set fm_i to fm_i + 1
+        end
+        if fm_too_big then
+          // Bounded prefix: keep the array shape and every per-ID error that
+          // fits in the 1 MiB response cap rather than collapsing to one
+          // null-id object that discards all request ids.
+          if length of fm_parts > 0 then
+            set fm_out_batch to "[" + text.join(fm_parts, ",") + "]"
+          end
+        else
+          if length of fm_parts > 0 then
+            set fm_out_batch to "[" + text.join(fm_parts, ",") + "]"
+          end
+        end
+      end
+      set fm_out to fm_out_batch
+      give fm_out
+    end
+    set fm_out to rb_lsp_error_fallback(rb_lsp_meta_reply_id(fm_meta), fm_code, fm_msg)
+  catch
+    set fm_out to rb_lsp_error_fallback(nothing, fm_code, fm_msg)
+  end
+  give fm_out
+end
+private to rb_lsp_is_text(itx_v)
+  // Shadow-proof exact type predicate at the trust boundary.  Qualified
+  // namespace calls are lexically resolved and cannot be hijacked by caller
+  // bindings named `is_text`/`type_of` (which are dynamically scoped).  Only
+  // text values accept text.slice(v, 0, 0) and return the empty string.
+  let itx_out = no
+  try
+    if text.slice(itx_v, 0, 0) is "" then
+      set itx_out to yes
+    end
+  catch
+    set itx_out to no
+  end
+  give itx_out
+end
+private to rb_lsp_is_number(inb_v)
+  // math.abs is accepted only by numbers and the namespace cannot be shadowed.
+  let inb_out = no
+  try
+    let inb_abs = math.abs(inb_v)
+    if inb_abs >= 0 and (inb_abs - inb_abs) is 0 then
+      set inb_out to yes
+    end
+  catch
+    set inb_out to no
+  end
+  give inb_out
+end
+private to rb_lsp_is_record(irc_v)
+  // Missing-field probe succeeds only on records (returns nothing when the
+  // field is absent) and raises for numbers/text/lists/nothing.
+  let irc_out = no
+  try
+    let irc_probe = irc_v.rb_lsp_missing_field_probe_9f3c
+    set irc_probe to irc_probe
+    set irc_out to yes
+  catch
+    set irc_out to no
+  end
+  give irc_out
+end
+private to rb_lsp_int_ok(iok_v, iok_min, iok_max)
+  let iok_out = no
+  try
+    if rb_lsp_is_number(iok_v) and (iok_v is math.floor(iok_v)) and iok_v >= iok_min and iok_v <= iok_max then
+      set iok_out to yes
+    end
+  catch
+    set iok_out to no
+  end
+  give iok_out
+end
+private to rb_lsp_byte_at(bat_b, bat_i, bat_n)
+  if bat_i < 0 or bat_i >= bat_n then
+    give -1
+  end
+  let bat_x = bat_b[bat_i]
+  if not rb_lsp_is_number(bat_x) or not (bat_x is math.floor(bat_x)) or bat_x < 0 or bat_x > 255 then
+    give -1
+  end
+  give bat_x
+end
+private to rb_lsp_is_cont(ico_c)
+  if ico_c >= 128 and ico_c <= 191 then
+    give yes
+  end
+  give no
+end
+private to rb_lsp_utf8_bytes_ok(ubo_b)
+  let ubo_ok = no
+  try
+    if not rb_lsp_is_list(ubo_b) then
+      give no
+    end
+    let ubo_n = list.length(ubo_b)
+    let ubo_i = 0
+    let ubo_good = yes
+    while ubo_i < ubo_n and ubo_good
+      let ubo_c = rb_lsp_byte_at(ubo_b, ubo_i, ubo_n)
+      if ubo_c < 0 then
+        set ubo_good to no
+      else
+        if ubo_c < 128 then
+          set ubo_i to ubo_i + 1
+        else
+          if ubo_c >= 194 and ubo_c <= 223 then
+            let ubo_c1 = rb_lsp_byte_at(ubo_b, ubo_i + 1, ubo_n)
+            if not rb_lsp_is_cont(ubo_c1) then
+              set ubo_good to no
+            else
+              set ubo_i to ubo_i + 2
+            end
+          else
+            if ubo_c >= 224 and ubo_c <= 239 then
+              let ubo_c1 = rb_lsp_byte_at(ubo_b, ubo_i + 1, ubo_n)
+              let ubo_c2 = rb_lsp_byte_at(ubo_b, ubo_i + 2, ubo_n)
+              if not rb_lsp_is_cont(ubo_c1) or not rb_lsp_is_cont(ubo_c2) then
+                set ubo_good to no
+              else
+                if ubo_c is 224 and ubo_c1 < 160 then
+                  set ubo_good to no
+                else
+                  if ubo_c is 237 and ubo_c1 > 159 then
+                    set ubo_good to no
+                  else
+                    set ubo_i to ubo_i + 3
+                  end
+                end
+              end
+            else
+              if ubo_c >= 240 and ubo_c <= 244 then
+                let ubo_d1 = rb_lsp_byte_at(ubo_b, ubo_i + 1, ubo_n)
+                let ubo_d2 = rb_lsp_byte_at(ubo_b, ubo_i + 2, ubo_n)
+                let ubo_d3 = rb_lsp_byte_at(ubo_b, ubo_i + 3, ubo_n)
+                if not rb_lsp_is_cont(ubo_d1) or not rb_lsp_is_cont(ubo_d2) or not rb_lsp_is_cont(ubo_d3) then
+                  set ubo_good to no
+                else
+                  if ubo_c is 240 and ubo_d1 < 144 then
+                    set ubo_good to no
+                  else
+                    if ubo_c is 244 and ubo_d1 > 143 then
+                      set ubo_good to no
+                    else
+                      set ubo_i to ubo_i + 4
+                    end
+                  end
+                end
+              else
+                set ubo_good to no
+              end
+            end
+          end
+        end
+      end
+    end
+    if ubo_good then
+      set ubo_ok to yes
+    end
+  catch
+    set ubo_ok to no
+  end
+  give ubo_ok
+end
+private to rb_lsp_utf8_len(ule_s, ule_max)
+  if not rb_lsp_is_text(ule_s) then
+    give -1
+  end
+  let ule_out = -1
+  try
+    let ule_ch = length of ule_s
+    if not rb_lsp_int_ok(ule_ch, 0, ule_max) then
+      give -1
+    end
+    let ule_b = bytes.from_text(ule_s)
+    if not rb_lsp_is_list(ule_b) then
+      give -1
+    end
+    let ule_n = list.length(ule_b)
+    if not rb_lsp_int_ok(ule_n, 0, ule_max) then
+      give -1
+    end
+    if ule_n is ule_ch then
+      set ule_out to ule_n
+    else
+      if rb_lsp_utf8_bytes_ok(ule_b) then
+        set ule_out to ule_n
+      end
+    end
+  catch
+    set ule_out to -1
+  end
+  give ule_out
+end
+private to rb_lsp_unicode_forbidden_cp(ucf_cp)
+  // Complete Unicode 16.0 general-category Cc/Cf/Zs/Zl/Zp denylist plus
+  // Default_Ignorable_Code_Point/variation-selector/spoofing ranges.  ASCII
+  // space U+0020 is intentionally excluded here so URI query validation can
+  // allow literal spaces while identifier validation rejects U+0020 itself.
+  // Generated from Python 3.14 unicodedata (Unicode 16.0.0) plus the UCD
+  // DerivedCoreProperties Default_Ignorable_Code_Point property table.
+  let ucf_bad = no
+  if ucf_cp <= 31 or (ucf_cp >= 127 and ucf_cp <= 160) then
+    set ucf_bad to yes
+  end
+  if ucf_cp is 173 or ucf_cp is 847 or ucf_cp is 1564 or ucf_cp is 1757 or ucf_cp is 1807 or ucf_cp is 2274 or ucf_cp is 5760 or ucf_cp is 12288 or ucf_cp is 12644 or ucf_cp is 65279 or ucf_cp is 65440 or ucf_cp is 69821 or ucf_cp is 69837 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 1536 and ucf_cp <= 1541 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 2192 and ucf_cp <= 2193 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 4447 and ucf_cp <= 4448 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 6068 and ucf_cp <= 6069 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 6155 and ucf_cp <= 6159 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 8192 and ucf_cp <= 8207 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 8232 and ucf_cp <= 8239 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 8287 and ucf_cp <= 8303 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 65024 and ucf_cp <= 65039 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 65520 and ucf_cp <= 65531 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 78896 and ucf_cp <= 78911 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 113824 and ucf_cp <= 113827 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 119155 and ucf_cp <= 119162 then
+    set ucf_bad to yes
+  end
+  if ucf_cp >= 917504 and ucf_cp <= 921599 then
+    set ucf_bad to yes
+  end
+  give ucf_bad
+end
+private to rb_lsp_ctrl_space_bad(csb_s)
+  // Reject invalid UTF-8 plus every code point that is whitespace, a control,
+  // or an invisible formatting/bidi/spoofing character.  Decoding to full
+  // Unicode scalar values (rather than matching lead bytes) keeps identifier
+  // admission aligned with the complete Unicode category/property denylist.
+  let csb_out = yes
+  try
+    if not rb_lsp_is_text(csb_s) then
+      give yes
+    end
+    let csb_b = bytes.from_text(csb_s)
+    if not rb_lsp_is_list(csb_b) then
+      give yes
+    end
+    let csb_n = list.length(csb_b)
+    let csb_i = 0
+    // ASCII fast path: identifiers, session ids, nonces and digests are
+    // overwhelmingly ASCII.  One byte check per char avoids per-char UTF-8
+    // decoding and the full category call while preserving identical
+    // rejection semantics (C0, space, DEL).
+    let csb_ascii_bad = no
+    let csb_non_ascii = no
+    while csb_i < csb_n and csb_ascii_bad is no and csb_non_ascii is no
+      let csb_fc = csb_b[csb_i]
+      if csb_fc < 128 then
+        if csb_fc <= 32 or csb_fc is 127 then
+          set csb_ascii_bad to yes
+        else
+          set csb_i to csb_i + 1
+        end
+      else
+        set csb_non_ascii to yes
+      end
+    end
+    if csb_ascii_bad is yes then
+      give yes
+    end
+    if csb_non_ascii is no then
+      give no
+    end
+    if not rb_lsp_utf8_bytes_ok(csb_b) then
+      give yes
+    end
+    set csb_i to 0
+    set csb_out to no
+    while csb_i < csb_n and csb_out is no
+      let csb_c = csb_b[csb_i]
+      if not rb_lsp_is_number(csb_c) or not (csb_c is math.floor(csb_c)) or csb_c < 0 or csb_c > 255 then
+        set csb_out to yes
+      else
+        let csb_w = 1
+        let csb_cp = csb_c
+        if csb_c >= 194 and csb_c <= 223 then
+          if (csb_i + 1) >= csb_n then
+            set csb_out to yes
+          else
+            set csb_w to 2
+            set csb_cp to (csb_c - 192) * 64 + (csb_b[csb_i + 1] - 128)
+          end
+        else
+          if csb_c >= 224 and csb_c <= 239 then
+            if (csb_i + 2) >= csb_n then
+              set csb_out to yes
+            else
+              set csb_w to 3
+              set csb_cp to (csb_c - 224) * 4096 + (csb_b[csb_i + 1] - 128) * 64 + (csb_b[csb_i + 2] - 128)
+            end
+          else
+            if csb_c >= 240 and csb_c <= 244 then
+              if (csb_i + 3) >= csb_n then
+                set csb_out to yes
+              else
+                set csb_w to 4
+                set csb_cp to (csb_c - 240) * 262144 + (csb_b[csb_i + 1] - 128) * 4096 + (csb_b[csb_i + 2] - 128) * 64 + (csb_b[csb_i + 3] - 128)
+              end
+            else
+              if csb_c >= 128 then
+                set csb_out to yes
+              end
+            end
+          end
+        end
+        if csb_out is no then
+          if csb_cp <= 32 or rb_lsp_unicode_forbidden_cp(csb_cp) then
+            set csb_out to yes
+          end
+          set csb_i to csb_i + csb_w
+        end
+      end
+    end
+  catch
+    set csb_out to yes
+  end
+  give csb_out
+end
+private to rb_lsp_identifier_ok(idv_s, idv_max)
+  if rb_lsp_utf8_len(idv_s, idv_max) < 1 then
+    give no
+  end
+  if rb_lsp_ctrl_space_bad(idv_s) then
+    give no
+  end
+  give yes
+end
+private to rb_lsp_uri_query_c0_bad(uqc_s)
+  // Query URIs may contain literal ASCII spaces (canonicalized to %20 by the
+  // core canonicalizer) but must never contain Cc/Cf/Zs/Zl/Zp, bidi controls,
+  // line/paragraph separators, Default_Ignorable characters, or invalid UTF-8.
+  let uqc_out = yes
+  try
+    if not rb_lsp_is_text(uqc_s) then
+      give yes
+    end
+    let uqc_b = bytes.from_text(uqc_s)
+    if not rb_lsp_is_list(uqc_b) then
+      give yes
+    end
+    let uqc_n = list.length(uqc_b)
+    let uqc_i = 0
+    // ASCII fast path: literal U+0020 is allowed, C0/DEL rejected, and any
+    // non-ASCII byte falls through to exact scalar decoding/category checks.
+    let uqc_ascii_bad = no
+    let uqc_non_ascii = no
+    while uqc_i < uqc_n and uqc_ascii_bad is no and uqc_non_ascii is no
+      let uqc_fc = uqc_b[uqc_i]
+      if uqc_fc < 128 then
+        if uqc_fc < 32 or uqc_fc is 127 then
+          set uqc_ascii_bad to yes
+        else
+          set uqc_i to uqc_i + 1
+        end
+      else
+        set uqc_non_ascii to yes
+      end
+    end
+    if uqc_ascii_bad is yes then
+      give yes
+    end
+    if uqc_non_ascii is no then
+      give no
+    end
+    if not rb_lsp_utf8_bytes_ok(uqc_b) then
+      give yes
+    end
+    set uqc_i to 0
+    set uqc_out to no
+    while uqc_i < uqc_n and uqc_out is no
+      let uqc_c = uqc_b[uqc_i]
+      if not rb_lsp_is_number(uqc_c) or not (uqc_c is math.floor(uqc_c)) or uqc_c < 0 or uqc_c > 255 then
+        set uqc_out to yes
+      else
+        let uqc_w = 1
+        let uqc_cp = uqc_c
+        if uqc_c >= 194 and uqc_c <= 223 then
+          if (uqc_i + 1) >= uqc_n then
+            set uqc_out to yes
+          else
+            set uqc_w to 2
+            set uqc_cp to (uqc_c - 192) * 64 + (uqc_b[uqc_i + 1] - 128)
+          end
+        else
+          if uqc_c >= 224 and uqc_c <= 239 then
+            if (uqc_i + 2) >= uqc_n then
+              set uqc_out to yes
+            else
+              set uqc_w to 3
+              set uqc_cp to (uqc_c - 224) * 4096 + (uqc_b[uqc_i + 1] - 128) * 64 + (uqc_b[uqc_i + 2] - 128)
+            end
+          else
+            if uqc_c >= 240 and uqc_c <= 244 then
+              if (uqc_i + 3) >= uqc_n then
+                set uqc_out to yes
+              else
+                set uqc_w to 4
+                set uqc_cp to (uqc_c - 240) * 262144 + (uqc_b[uqc_i + 1] - 128) * 4096 + (uqc_b[uqc_i + 2] - 128) * 64 + (uqc_b[uqc_i + 3] - 128)
+              end
+            else
+              if uqc_c >= 128 then
+                set uqc_out to yes
+              end
+            end
+          end
+        end
+        if uqc_out is no then
+          if uqc_cp is not 32 and (uqc_cp < 32 or rb_lsp_unicode_forbidden_cp(uqc_cp)) then
+            set uqc_out to yes
+          end
+          set uqc_i to uqc_i + uqc_w
+        end
+      end
+    end
+  catch
+    set uqc_out to yes
+  end
+  give uqc_out
+end
+private to rb_lsp_digest_hex64_ok(dh_s)
+  let dh_ok = no
+  try
+    if not rb_lsp_is_text(dh_s) or not (length of dh_s is 64) then
+      give no
+    end
+    let dh_b = bytes.from_text(dh_s)
+    if not rb_lsp_is_list(dh_b) or not (list.length(dh_b) is 64) then
+      give no
+    end
+    let dh_i = 0
+    let dh_good = yes
+    while dh_i < 64 and dh_good
+      let dh_c = dh_b[dh_i]
+      if not rb_lsp_is_number(dh_c) or not (dh_c is math.floor(dh_c)) then
+        set dh_good to no
+      else
+        if not ((dh_c >= 48 and dh_c <= 57) or (dh_c >= 97 and dh_c <= 102)) then
+          set dh_good to no
+        end
+      end
+      set dh_i to dh_i + 1
+    end
+    if dh_good then
+      set dh_ok to yes
+    end
+  catch
+    set dh_ok to no
+  end
+  give dh_ok
+end
+private to rb_lsp_project_state(prj_state, prj_keep_token)
+  // Single authoritative facade state projection and rollback snapshot
+  // boundary.  Authentication is delegated to the internal boundary, whose
+  // private token cache validates the whole document snapshot in O(doc-count)
+  // scalar identity comparisons and only re-hashes document bytes on a cache
+  // miss.  The facade therefore NEVER materializes workspace document/URI byte
+  // lists per message (no bytes.from_text over document text on the hot path);
+  // structural field validation, totals, independent projected URI uniqueness
+  // and digest binding against the authenticated boundary summary are all
+  // O(doc-count) metadata work.  Malformed, forged, stale/revoked, or
+  // inconsistent input fails closed to a fresh closed state.  All locals use
+  // a unique prefix so dynamically scoped caller bindings cannot collide.
+  import rb_lsp_internal as Core
+  let prj_closed = rb_lsp_closed_state()
+  let prj_fail = {ok: no, state: prj_closed}
+  if rb_lsp_is_closed_state(prj_state) then
+    // The closed sentinel is unauthenticated (boundary_validated is no), so
+    // dispatch must fail closed with ok:no instead of bypassing the
+    // unauthenticated-state rejection path in handle_message/handle_json.
+    give prj_fail
+  end
+  try
+    if not rb_lsp_is_record(prj_state) then
+      give prj_fail
+    end
+    // Authenticate before any document payload inspection.  Invalid, forged,
+    // or revoked states fail here without touching workspace text.  The
+    // returned digest is the authoritative aggregate digest of the validated
+    // document set (fast-path cache or authoritative scan).
+    let prj_auth_sum = {ok: no, digest: nothing, text_bytes: 0, uri_bytes: 0, language_bytes: 0}
+    try
+      set prj_auth_sum to Core.public_state_auth_summary(prj_state)
+    catch
+      set prj_auth_sum to {ok: no, digest: nothing, text_bytes: 0, uri_bytes: 0, language_bytes: 0}
+    end
+    if prj_auth_sum.ok is not yes then
+      give prj_fail
+    end
+    if prj_state.boundary_validated is not yes then
+      give prj_fail
+    end
+    let prj_ini = prj_state.initialized
+    let prj_shu = prj_state.shutdown
+    let prj_exi = prj_state.exited
+    let prj_cr = prj_state.client_ready
+    if (prj_ini is not yes and prj_ini is not no) or (prj_shu is not yes and prj_shu is not no) or (prj_exi is not yes and prj_exi is not no) or (prj_cr is not yes and prj_cr is not no) then
+      give prj_fail
+    end
+    let prj_gen = prj_state.validation_generation
+    if not rb_lsp_int_ok(prj_gen, 0, 2147483647) then
+      give prj_fail
+    end
+    let prj_tok = prj_state.validation_token
+    let prj_tok_len = rb_lsp_utf8_len(prj_tok, 256)
+    if prj_tok_len < 0 then
+      give prj_fail
+    end
+    if prj_tok_len > 0 and rb_lsp_ctrl_space_bad(prj_tok) then
+      give prj_fail
+    end
+    let prj_nonce = prj_state.validation_nonce
+    if not rb_lsp_identifier_ok(prj_nonce, 160) then
+      give prj_fail
+    end
+    let prj_sid = prj_state.session_id
+    if not rb_lsp_identifier_ok(prj_sid, 160) then
+      give prj_fail
+    end
+    let prj_digest = prj_state.validation_docs_digest
+    if not rb_lsp_digest_hex64_ok(prj_digest) then
+      give prj_fail
+    end
+    // Bind the claimed state digest to the independently authenticated
+    // aggregate digest returned by the internal boundary.
+    if not rb_lsp_is_text(prj_auth_sum.digest) or prj_auth_sum.digest is not prj_digest then
+      give prj_fail
+    end
+    // Defense-in-depth: recompute aggregate document digest from the
+    // authenticated per-document snapshot and compare to the claimed digest.
+    // This catches metadata/digest mismatch cases where a forged state could
+    // otherwise project stale/altered content that only satisfied scalar auth.
+    let prj_doc_digest = {ok: no, digest: nothing}
+    try
+      set prj_doc_digest to Core.public_state_docs_digest(prj_state)
+    catch
+      set prj_doc_digest to {ok: no, digest: nothing}
+    end
+    if prj_doc_digest.ok is not yes or not rb_lsp_is_text(prj_doc_digest.digest) or prj_doc_digest.digest is not prj_digest then
+      give prj_fail
+    end
+    let prj_pos = prj_state.position_encoding
+    if prj_pos is not "utf-16" and prj_pos is not "utf-8" and prj_pos is not "utf-32" then
+      give prj_fail
+    end
+    let prj_docs = prj_state.documents
+    if not rb_lsp_is_list(prj_docs) then
+      give prj_fail
+    end
+    let prj_n = list.length(prj_docs)
+    if not rb_lsp_int_ok(prj_n, 0, 1024) then
+      give prj_fail
+    end
+    let prj_tb = prj_auth_sum.text_bytes
+    let prj_ub = prj_auth_sum.uri_bytes
+    let prj_lb = prj_auth_sum.language_bytes
+    if not rb_lsp_int_ok(prj_tb, 0, 8388608) or not rb_lsp_int_ok(prj_ub, 0, 1048576) or not rb_lsp_int_ok(prj_lb, 0, 8192) then
+      give prj_fail
+    end
+    if not rb_lsp_int_ok(prj_state.total_bytes, 0, 8388608) or not rb_lsp_int_ok(prj_state.total_uri_bytes, 0, 1048576) or not rb_lsp_int_ok(prj_state.total_language_bytes, 0, 8192) then
+      give prj_fail
+    end
+    if prj_state.total_bytes is not prj_tb or prj_state.total_uri_bytes is not prj_ub or prj_state.total_language_bytes is not prj_lb then
+      give prj_fail
+    end
+    // Bounded structural validation of every projected document record.  The
+    // internal boundary has already verified strict UTF-8, canonical URIs,
+    // uniqueness, exact quotas and aggregate digest (cache hit verifies
+    // field-identical snapshot; cache miss rescans).  Here we independently
+    // enforce schema, scalar domains and character-count upper bounds without
+    // re-materializing workspace byte lists.
+    let prj_docs_out = []
+    let prj_uri_list = []
+    let prj_i = 0
+    let prj_ok = yes
+    while prj_i < prj_n and prj_ok
+      let prj_d = prj_docs[prj_i]
+      if not rb_lsp_is_record(prj_d) then
+        set prj_ok to no
+      else
+        let prj_du = prj_d.uri
+        let prj_dl = prj_d.language_id
+        let prj_dv = prj_d.version
+        let prj_dt = prj_d.text
+        if not rb_lsp_is_text(prj_du) or not rb_lsp_is_text(prj_dl) or not rb_lsp_is_text(prj_dt) or not rb_lsp_int_ok(prj_dv, 0, 2147483647) then
+          set prj_ok to no
+        else
+          let prj_du_l = length of prj_du
+          let prj_dl_l = length of prj_dl
+          let prj_dt_l = length of prj_dt
+          if prj_du_l <= 0 or prj_du_l > 24576 or prj_dl_l <= 0 or prj_dl_l > 256 or prj_dt_l < 0 or prj_dt_l > 1048576 then
+            set prj_ok to no
+          else
+            if rb_lsp_ctrl_space_bad(prj_dl) then
+              set prj_ok to no
+            else
+              append("prj_uri_list", prj_du)
+              append("prj_docs_out", {uri: prj_du, language_id: prj_dl, version: prj_dv, text: prj_dt})
+            end
+          end
+        end
+      end
+      set prj_i to prj_i + 1
+    end
+    if not prj_ok then
+      give prj_fail
+    end
+    if length of prj_uri_list > 1 then
+      let prj_sorted_uris = list.sort(prj_uri_list)
+      let prj_ui = 1
+      while prj_ui < length of prj_sorted_uris
+        if prj_sorted_uris[prj_ui] is prj_sorted_uris[prj_ui - 1] then
+          give prj_fail
+        end
+        set prj_ui to prj_ui + 1
+      end
+    end
+    let prj_tok_out = ""
+    if prj_keep_token is yes then
+      set prj_tok_out to prj_tok
+    end
+    give {
+      ok: yes,
+      state: {
+        initialized: prj_ini,
+        shutdown: prj_shu,
+        exited: prj_exi,
+        documents: prj_docs_out,
+        total_bytes: prj_tb,
+        total_uri_bytes: prj_ub,
+        total_language_bytes: prj_lb,
+        boundary_validated: yes,
+        validation_generation: prj_gen,
+        validation_token: prj_tok_out,
+        validation_nonce: prj_nonce,
+        validation_docs_digest: prj_digest,
+        position_encoding: prj_pos,
+        client_ready: prj_cr,
+        session_id: prj_sid
+      }
+    }
+  catch
+    give prj_fail
+  end
+end
+private to rb_lsp_snapshot_info(snap_state)
+  // Defensive, bounded copy for facade rollback snapshots.  Shares the exact
+  // schema/type/UTF-8/quota validator with the public projection so malformed
+  // or forged states can never be copied or returned as a rollback target.
+  give rb_lsp_project_state(snap_state, yes)
+end
+private to rb_lsp_snapshot_state(v_state)
+  give rb_lsp_snapshot_info(v_state).state
+end
+private to rb_lsp_is_list(v)
+  // list.length accepts lists and text; exclude text via the shadow-proof text
+  // predicate so only exact list values are accepted.
+  let il_out = no
+  try
+    if rb_lsp_is_text(v) is no then
+      let il_n = list.length(v)
+      if il_n >= 0 and il_n is math.floor(il_n) then
+        set il_out to yes
+      end
+    end
+  catch
+    set il_out to no
+  end
+  give il_out
+end
+private to rb_lsp_state_public(sp_state)
+  // Defense-in-depth public redaction at the facade.  Internal state tickets
+  // never leave the module: callers receive a freshly built record with a
+  // redacted validation_token and independently copied, validated documents.
+  // Any malformed state or document fails closed to the closed-state
+  // projection so counts, boundary flags and documents can never be exposed
+  // inconsistently.
+  let sp_project = rb_lsp_project_state(sp_state, no)
+  if sp_project.ok is not yes then
+    give rb_lsp_closed_state()
+  end
+  give sp_project.state
+end
+private to rb_lsp_response_id_valid(riv_id)
+  // Strict JSON-RPC response id: null, bounded valid-UTF-8 string whose
+  // canonical encoding is <=1024 bytes, or canonical exact safe-integer
+  // spelling bound to the decoded numeric value.  This matches the bounded
+  // request-id domain and prevents response reflection/amplification and
+  // lexeme/value inconsistency.
+  import rb_lsp_internal as Core
+  let riv_ok = no
+  try
+    if rb_lsp_is_record(riv_id) and rb_lsp_is_text(riv_id.kind) then
+      let riv_k = riv_id.kind
+      if riv_k is "null" then
+        set riv_ok to yes
+      else
+        if riv_k is "string" then
+          let riv_s = riv_id.s
+          if rb_lsp_is_text(riv_s) and rb_lsp_utf8_len(riv_s, 1024) >= 0 then
+            let riv_enc = Core.json_encode(riv_id)
+            if riv_enc is not nothing and rb_lsp_is_text(riv_enc) and length of riv_enc > 0 then
+              let riv_eb = rb_lsp_utf8_len(riv_enc, 1024)
+              if riv_eb > 0 and riv_eb <= 1024 then
+                set riv_ok to yes
+              end
+            end
+          end
+        else
+          if riv_k is "number" then
+            let riv_n = riv_id.n
+            let riv_s = riv_id.s
+            if rb_lsp_is_number(riv_n) and (riv_n - riv_n) is 0 and riv_n is math.floor(riv_n) and riv_n >= -9007199254740991 and riv_n <= 9007199254740991 and rb_lsp_is_text(riv_s) and length of riv_s > 0 and length of riv_s <= 128 then
+              let riv_canon = Core.canonical_number_text(riv_n)
+              if rb_lsp_is_text(riv_canon) and riv_s is riv_canon then
+                set riv_ok to yes
+              end
+            end
+          end
+        end
+      end
+    end
+  catch
+    set riv_ok to no
+  end
+  give riv_ok
+end
+private to rb_lsp_response_error_valid(rev_err)
+  // JSON-RPC error object: required `code` (canonical safe-integer number
+  // lexeme) and `message` (bounded valid-UTF-8 string), plus optional one
+  // bounded `data` member.  Duplicate keys, extra keys and malformed data
+  // nodes are rejected fail-closed.
+  import rb_lsp_internal as Core
+  let rev_ok = no
+  try
+    if rb_lsp_is_record(rev_err) and rb_lsp_is_text(rev_err.kind) and rev_err.kind is "object" then
+      let rev_fs = rev_err.fs
+      if rb_lsp_is_list(rev_fs) and length of rev_fs >= 2 and length of rev_fs <= 3 then
+        let rev_code = no
+        let rev_msg = no
+        let rev_data = no
+        let rev_i = 0
+        let rev_good = yes
+        while rev_i < length of rev_fs and rev_good
+          let rev_f = rev_fs[rev_i]
+          if not rb_lsp_is_record(rev_f) or not rb_lsp_is_text(rev_f.k) or not rb_lsp_is_record(rev_f.v) then
+            set rev_good to no
+          else
+            if rev_f.k is "code" then
+              if rev_code is yes or not rb_lsp_is_text(rev_f.v.kind) or rev_f.v.kind is not "number" then
+                set rev_good to no
+              else
+                let rev_n = rev_f.v.n
+                let rev_s = rev_f.v.s
+                if not rb_lsp_is_number(rev_n) or (rev_n - rev_n) is not 0 or rev_n is not math.floor(rev_n) or rev_n < -9007199254740991 or rev_n > 9007199254740991 or not rb_lsp_is_text(rev_s) or length of rev_s <= 0 or length of rev_s > 128 then
+                  set rev_good to no
+                else
+                  let rev_canon = Core.canonical_number_text(rev_n)
+                  if not rb_lsp_is_text(rev_canon) or rev_s is not rev_canon then
+                    set rev_good to no
+                  else
+                    set rev_code to yes
+                  end
+                end
+              end
+            else
+              if rev_f.k is "message" then
+                if rev_msg is yes or not rb_lsp_is_text(rev_f.v.kind) or rev_f.v.kind is not "string" or not rb_lsp_is_text(rev_f.v.s) or rb_lsp_utf8_len(rev_f.v.s, 65536) < 0 then
+                  set rev_good to no
+                else
+                  set rev_msg to yes
+                end
+              else
+                if rev_f.k is "data" then
+                  if rev_data is yes then
+                    set rev_good to no
+                  else
+                    // Any valid JSON node is allowed, but its canonical
+                    // encoding must be bounded within the 1 MiB response
+                    // schema budget (Core.json_encode validates node shape,
+                    // depth, UTF-8 and finite numbers).
+                    let rev_data_enc = Core.json_encode(rev_f.v)
+                    if rev_data_enc is nothing or not rb_lsp_is_text(rev_data_enc) then
+                      set rev_good to no
+                    else
+                      let rev_data_len = rb_lsp_utf8_len(rev_data_enc, 1048576)
+                      if rev_data_len < 1 or rev_data_len > 1048576 then
+                        set rev_good to no
+                      else
+                        set rev_data to yes
+                      end
+                    end
+                  end
+                else
+                  set rev_good to no
+                end
+              end
+            end
+          end
+          set rev_i to rev_i + 1
+        end
+        if rev_good and rev_code is yes and rev_msg is yes then
+          set rev_ok to yes
+        end
+      end
+    end
+  catch
+    set rev_ok to no
+  end
+  give rev_ok
+end
+private to rb_lsp_response_object_valid(rov_obj)
+  import rb_lsp_internal as Core
+  let rov_ok = no
+  try
+    if not rb_lsp_is_record(rov_obj) or not rb_lsp_is_text(rov_obj.kind) or rov_obj.kind is not "object" then
+      give no
+    end
+    let rov_fs = rov_obj.fs
+    if not rb_lsp_is_list(rov_fs) or length of rov_fs < 2 or length of rov_fs > 16 then
+      give no
+    end
+    let rov_jr = no
+    let rov_id = no
+    let rov_result = no
+    let rov_error = no
+    let rov_method = no
+    let rov_params = no
+    let rov_good = yes
+    let rov_i = 0
+    while rov_i < length of rov_fs and rov_good
+      let rov_f = rov_fs[rov_i]
+      if not rb_lsp_is_record(rov_f) or not rb_lsp_is_text(rov_f.k) or rb_lsp_utf8_len(rov_f.k, 64) < 0 or not rb_lsp_is_record(rov_f.v) then
+        set rov_good to no
+      else
+        let rov_k = rov_f.k
+        if rov_k is "jsonrpc" then
+          if rov_jr is yes then
+            set rov_good to no
+          else
+            if not rb_lsp_is_text(rov_f.v.kind) or rov_f.v.kind is not "string" or not rb_lsp_is_text(rov_f.v.s) or rov_f.v.s is not "2.0" then
+              set rov_good to no
+            else
+              set rov_jr to yes
+            end
+          end
+        else
+          if rov_k is "id" then
+            if rov_id is yes or rb_lsp_response_id_valid(rov_f.v) is not yes then
+              set rov_good to no
+            else
+              set rov_id to yes
+            end
+          else
+            if rov_k is "result" then
+              if rov_result is yes then
+                set rov_good to no
+              else
+                set rov_result to yes
+              end
+            else
+              if rov_k is "error" then
+                if rov_error is yes or rb_lsp_response_error_valid(rov_f.v) is not yes then
+                  set rov_good to no
+                else
+                  set rov_error to yes
+                end
+              else
+                if rov_k is "method" then
+                  if rov_method is yes or not rb_lsp_is_text(rov_f.v.kind) or rov_f.v.kind is not "string" or not rb_lsp_is_text(rov_f.v.s) or rb_lsp_utf8_len(rov_f.v.s, 256) < 1 or rb_lsp_ctrl_space_bad(rov_f.v.s) then
+                    set rov_good to no
+                  else
+                    set rov_method to yes
+                  end
+                else
+                  if rov_k is "params" then
+                    if rov_params is yes then
+                      set rov_good to no
+                    else
+                      set rov_params to yes
+                      // Server notification params are structurally arbitrary
+                      // JSON nodes, but params is forbidden on responses and
+                      // must stay bounded so a notification cannot smuggle an
+                      // unbounded payload past the public envelope validator.
+                      let rov_p = rov_f.v.kind
+                      if rov_p is not "object" and rov_p is not "array" and rov_p is not "string" and rov_p is not "number" and rov_p is not "boolean" and rov_p is not "null" then
+                        set rov_good to no
+                      else
+                        let rov_pe = Core.json_encode(rov_f.v)
+                        if not rb_lsp_is_text(rov_pe) or rb_lsp_utf8_len(rov_pe, 65536) < 1 then
+                          set rov_good to no
+                        end
+                      end
+                    end
+                  else
+                    set rov_good to no
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      set rov_i to rov_i + 1
+    end
+    if rov_good and rov_jr is yes then
+      if rov_method is yes then
+        // Notification: no id/result/error; params allowed only here.
+        if rov_id is no and rov_result is no and rov_error is no then
+          set rov_ok to yes
+        end
+      else
+        // Response: id plus exactly one of result/error, never params.
+        if rov_params is no and rov_id is yes and (rov_result is yes or rov_error is yes) and not (rov_result is yes and rov_error is yes) then
+          set rov_ok to yes
+        end
+      end
+    end
+  catch
+    set rov_ok to no
+  end
+  give rov_ok
+end
+private to rb_lsp_response_text_valid(rtv_raw)
+  import rb_lsp_internal as Core
+  let rtv_ok = no
+  try
+    if not rb_lsp_is_text(rtv_raw) then
+      give no
+    end
+    if rb_lsp_utf8_len(rtv_raw, 1048576) < 0 or (length of rtv_raw) is 0 then
+      give no
+    end
+    let rtv_tree = Core.json_parse(rtv_raw)
+    if rtv_tree is nothing or not rb_lsp_is_record(rtv_tree) then
+      give no
+    end
+    if rtv_tree.kind is "object" then
+      if rb_lsp_response_object_valid(rtv_tree) is yes then
+        set rtv_ok to yes
+      end
+    else
+      if rtv_tree.kind is "array" then
+        let rtv_xs = rtv_tree.xs
+        if rb_lsp_is_list(rtv_xs) and length of rtv_xs > 0 and length of rtv_xs <= 16384 then
+          let rtv_all = yes
+          let rtv_i = 0
+          while rtv_i < length of rtv_xs and rtv_all
+            if rb_lsp_response_object_valid(rtv_xs[rtv_i]) is not yes then
+              set rtv_all to no
+            end
+            set rtv_i to rtv_i + 1
+          end
+          if rtv_all then
+            set rtv_ok to yes
+          end
+        end
+      end
+    end
+  catch
+    set rtv_ok to no
+  end
+  give rtv_ok
+end
+private to rb_lsp_framed_response_valid(frv_raw)
+  // Framed public responses (handle_frame/handle_stream) must themselves be a
+  // complete sequence of bounded LSP frames whose payloads are valid JSON-RPC.
+  import rb_lsp_internal as Core
+  let frv_ok = no
+  try
+    if not rb_lsp_is_text(frv_raw) then
+      give no
+    end
+    if rb_lsp_utf8_len(frv_raw, 1048576) < 0 or (length of frv_raw) is 0 then
+      give no
+    end
+    let frv_dec = Core.decode_frames_status(frv_raw)
+    if frv_dec is nothing or not rb_lsp_is_record(frv_dec) then
+      give no
+    end
+    if frv_dec.status is not "complete" then
+      give no
+    end
+    let frv_raw_bytes = bytes.from_text(frv_raw)
+    if not rb_lsp_is_list(frv_raw_bytes) then
+      give no
+    end
+    if frv_dec.consumed is not (length of frv_raw_bytes) then
+      give no
+    end
+    let frv_frames = frv_dec.frames
+    if not rb_lsp_is_list(frv_frames) or length of frv_frames is 0 or length of frv_frames > 1024 then
+      give no
+    end
+    let frv_all = yes
+    let frv_i = 0
+    while frv_i < length of frv_frames and frv_all
+      if rb_lsp_response_text_valid(frv_frames[frv_i]) is not yes then
+        set frv_all to no
+      end
+      set frv_i to frv_i + 1
+    end
+    if frv_all then
+      set frv_ok to yes
+    end
+  catch
+    set frv_ok to no
+  end
+  give frv_ok
+end
+private to rb_lsp_result_public_core(rp_res, rp_allow_rejection)
+  // Immutable, schema-validated public result projection.  Never mutate the
+  // internal result object and never let a malformed state/response escape.
+  // If state projection fails, the raw internal response is discarded and
+  // replaced by no response (notification/silent) or a bounded whole-request
+  // -32603 internal error, never forwarded from the untrusted state.
+  import rb_lsp_internal as Core
+  let rp_closed = rb_lsp_closed_state()
+  if not rb_lsp_is_record(rp_res) then
+    give {state: rp_closed, response: nothing}
+  end
+  let rp_state = rp_closed
+  let rp_state_ok = no
+  try
+    let rp_proj = rb_lsp_project_state(rp_res.state, no)
+    if rp_proj.ok is yes then
+      set rp_state to rp_proj.state
+      set rp_state_ok to yes
+    end
+  catch
+    set rp_state to rp_closed
+    set rp_state_ok to no
+  end
+  let rp_framed = no
+  try
+    if rp_res.status is not nothing or rp_res.consumed is not nothing or rp_res.state_mutated is not nothing then
+      set rp_framed to yes
+    end
+  catch
+    set rp_framed to no
+  end
+  let rp_raw_resp = nothing
+  let rp_has_raw = no
+  try
+    set rp_raw_resp to rp_res.response
+    if rp_raw_resp is not nothing then
+      set rp_has_raw to yes
+    end
+  catch
+    set rp_raw_resp to nothing
+    set rp_has_raw to no
+  end
+  if rp_state_ok is no and rp_allow_rejection is not yes then
+    // Never forward a response computed alongside a rejected state.
+    let rp_fail_resp = nothing
+    if rp_has_raw then
+      let rp_fb_text = rb_lsp_error_fallback(nothing, -32603, "Internal error")
+      if rp_framed then
+        let rp_fb_frame = Core.encode_frame(rp_fb_text)
+        if rp_fb_frame is not nothing then
+          set rp_fail_resp to rp_fb_frame
+        end
+      else
+        set rp_fail_resp to rp_fb_text
+      end
+    end
+    if rp_framed then
+      give {state: rp_state, response: rp_fail_resp, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+    end
+    give {state: rp_state, response: rp_fail_resp}
+  end
+  let rp_response = nothing
+  let rp_resp_bad = no
+  try
+    if rp_has_raw then
+      let rp_valid = no
+      if rp_framed then
+        set rp_valid to rb_lsp_framed_response_valid(rp_raw_resp)
+      else
+        set rp_valid to rb_lsp_response_text_valid(rp_raw_resp)
+      end
+      if rp_valid is yes then
+        set rp_response to rp_raw_resp
+      else
+        set rp_resp_bad to yes
+      end
+    end
+  catch
+    set rp_resp_bad to yes
+  end
+  if rp_resp_bad then
+    if rp_framed then
+      let rp_fb_text = rb_lsp_error_fallback(nothing, -32603, "Internal error")
+      let rp_fb_frame = Core.encode_frame(rp_fb_text)
+      if rp_fb_frame is not nothing then
+        set rp_response to rp_fb_frame
+      else
+        set rp_response to nothing
+      end
+    else
+      set rp_response to rb_lsp_error_fallback(nothing, -32603, "Internal error")
+    end
+  end
+  if rp_framed then
+    // If the framed response failed validation, the fallback envelope
+    // replaces it and none of the untrusted status/consumed/state_mutated
+    // metadata from the rejected result may survive.
+    if rp_resp_bad then
+      give {state: rp_state, response: rp_response, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+    end
+    let rp_status = "error"
+    try
+      let rp_raw_status = rp_res.status
+      if rp_raw_status is "complete" or rp_raw_status is "partial" or rp_raw_status is "error" then
+        set rp_status to rp_raw_status
+      end
+    catch
+      set rp_status to "error"
+    end
+    let rp_consumed = 0
+    try
+      let rp_raw_consumed = rp_res.consumed
+      if rb_lsp_int_ok(rp_raw_consumed, 0, 16777216) then
+        set rp_consumed to rp_raw_consumed
+      end
+    catch
+      set rp_consumed to 0
+    end
+    let rp_error_msg = "internal error"
+    try
+      let rp_raw_error = rp_res.error
+      if rb_lsp_utf8_len(rp_raw_error, 4096) >= 0 then
+        set rp_error_msg to rp_raw_error
+      end
+    catch
+      set rp_error_msg to "internal error"
+    end
+    let rp_mutated = no
+    try
+      if rp_res.state_mutated is yes then
+        set rp_mutated to yes
+      end
+    catch
+      set rp_mutated to no
+    end
+    give {state: rp_state, response: rp_response, status: rp_status, consumed: rp_consumed, error: rp_error_msg, state_mutated: rp_mutated}
+  end
+  give {state: rp_state, response: rp_response}
+end
+private to rb_lsp_result_public(rp_res)
+  give rb_lsp_result_public_core(rp_res, no)
+end
+private to rb_lsp_result_rejection(rp_res)
+  // Pre-dispatch rejection for unauthenticated/forged states: state is the
+  // closed sentinel and response is a freshly constructed bounded -32600
+  // error, never a raw internal dispatch response.
+  give rb_lsp_result_public_core(rp_res, yes)
+end
+to new_state()
+  import rb_lsp_internal as Core
+  let v_res = rb_lsp_closed_state()
+  try
+    let v_raw = Core.new_state()
+    let v_proj = rb_lsp_project_state(v_raw, no)
+    if v_proj.ok is yes then
+      set v_res to v_proj.state
+    end
+  catch
+    // Closed, unauthenticated placeholder; all authenticated operations fail
+    // closed until a fresh state can be constructed.
+    set v_res to rb_lsp_closed_state()
+  end
+  give v_res
+end
+to json_parse(v_text)
+  import rb_lsp_internal as Core
+  let v_res = nothing
+  try
+    set v_res to Core.json_parse(v_text)
+  catch
+    set v_res to nothing
+  end
+  give v_res
+end
+to json_encode(v_value)
+  import rb_lsp_internal as Core
+  let v_res = nothing
+  try
+    set v_res to Core.json_encode(v_value)
+  catch
+    set v_res to nothing
+  end
+  give v_res
+end
+to json_rpc_response_valid(v_text)
+  // Pure read-only validator for a JSON-RPC response/notification text
+  // envelope (same strict validator used on every public result boundary).
+  // Exposed so clients/tests can verify response-envelope conformance without
+  // invoking any state or diagnostic hook.
+  let v_res = no
+  try
+    if rb_lsp_response_text_valid(v_text) is yes then
+      set v_res to yes
+    end
+  catch
+    set v_res to no
+  end
+  give v_res
+end
+to encode_frame(v_payload)
+  import rb_lsp_internal as Core
+  let v_res = nothing
+  try
+    set v_res to Core.encode_frame(v_payload)
+  catch
+    set v_res to nothing
+  end
+  give v_res
+end
+to decode_frame(v_frame)
+  import rb_lsp_internal as Core
+  let v_res = nothing
+  try
+    set v_res to Core.decode_frame(v_frame)
+  catch
+    set v_res to nothing
+  end
+  give v_res
+end
+to decode_frames(v_raw)
+  import rb_lsp_internal as Core
+  let v_res = {frames: [], consumed: 0, status: "error"}
+  try
+    set v_res to Core.decode_frames(v_raw)
+  catch
+    set v_res to {frames: [], consumed: 0, status: "error"}
+  end
+  give v_res
+end
+to decode_frames_status(v_raw)
+  import rb_lsp_internal as Core
+  let v_res = {frames: [], consumed: 0, status: "error"}
+  try
+    set v_res to Core.decode_frames_status(v_raw)
+  catch
+    set v_res to {frames: [], consumed: 0, status: "error"}
+  end
+  give v_res
+end
+to decode_frame_status(v_frame)
+  import rb_lsp_internal as Core
+  let v_res = {payload: nothing, consumed: 0, status: "error"}
+  try
+    set v_res to Core.decode_frame_status(v_frame)
+  catch
+    set v_res to {payload: nothing, consumed: 0, status: "error"}
+  end
+  give v_res
+end
+to handle_message(v_state, v_message)
+  import rb_lsp_internal as Core
+  let v_restored = v_state
+  let v_snap = rb_lsp_snapshot_info(v_restored)
+  let v_snapshot = v_snap.state
+  let v_meta = {ok: no, notification: no, reply_id: nothing}
+  let v_res = {state: v_snapshot, response: "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}"}
+  try
+    set v_meta to rb_lsp_meta_from_tree(v_message)
+  catch
+    set v_meta to {ok: no, notification: no, reply_id: nothing}
+  end
+  if v_snap.ok is not yes then
+    // Reject unauthenticated/forged/malformed states before Core dispatch so
+    // attacker-controlled state never reaches internal caches or token maps.
+    if rb_lsp_meta_notification(v_meta) is yes then
+      give rb_lsp_result_rejection({state: v_snapshot, response: nothing})
+    end
+    give rb_lsp_result_rejection({state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32600, "Invalid request")})
+  end
+  if rb_lsp_meta_over_budget(v_meta) is yes or rb_lsp_meta_over_cap(v_meta) is yes then
+    give rb_lsp_result_public({state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32600, "Invalid request")})
+  end
+  try
+    set v_res to Core.handle_message(v_snapshot, v_message)
+  catch
+    set v_res to {state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32603, "Internal error")}
+  end
+  if v_res is nothing then
+    set v_res to {state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32603, "Internal error")}
+  end
+  if v_snap.ok is not yes then
+    try
+      set v_res.state to v_snapshot
+    catch
+      set v_res to {state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32603, "Internal error")}
+    end
+  end
+  give rb_lsp_result_public(v_res)
+end
+to handle_json(v_state, v_json_text)
+  import rb_lsp_internal as Core
+  // Parse exactly once.  The parsed tree supplies both dispatch and the
+  // validated JSON-RPC id used by the exception fallback, so an adversarial
+  // payload is never reparsed on the error path and a valid request id is
+  // preserved rather than silently degraded to null.
+  let v_restored = v_state
+  let v_snap = rb_lsp_snapshot_info(v_restored)
+  let v_snapshot = v_snap.state
+  let v_meta = {ok: no, notification: no, reply_id: nothing}
+  let v_parsed = nothing
+  let v_res = {state: v_snapshot, response: "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}"}
+  try
+    set v_parsed to Core.json_parse(v_json_text)
+  catch
+    set v_parsed to nothing
+  end
+  try
+    if v_parsed is not nothing then
+      set v_meta to rb_lsp_meta_from_tree(v_parsed)
+    end
+  catch
+    // Preserve parse result for dispatch; id falls back to nothing only if
+    // metadata extraction itself fails.
+    set v_meta to {ok: no, notification: no, reply_id: nothing}
+  end
+  if v_parsed is nothing then
+    set v_res to {state: v_snapshot, response: rb_lsp_error_fallback(nothing, -32700, "Parse error")}
+  else
+    if v_snap.ok is not yes then
+      // Fail closed before dispatch for forged/unauthenticated states.  Keep
+      // batch-aware fallback shape and notification silence.
+      if rb_lsp_meta_notification(v_meta) is yes then
+        give rb_lsp_result_rejection({state: v_snapshot, response: nothing})
+      end
+      give rb_lsp_result_rejection({state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32600, "Invalid request")})
+    end
+    if rb_lsp_meta_over_budget(v_meta) is yes or rb_lsp_meta_over_cap(v_meta) is yes then
+      give rb_lsp_result_public({state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32600, "Invalid request")})
+    end
+    let v_is_batch = no
+    try
+      if v_parsed.kind is "array" then
+        set v_is_batch to yes
+      end
+    catch
+      set v_is_batch to no
+    end
+    try
+      if v_is_batch then
+        // Reuse the already-validated parsed batch tree: Core dispatches the
+        // parsed array directly without a second JSON parse.
+        set v_res to Core.handle_json(v_snapshot, v_parsed)
+      else
+        set v_res to Core.handle_message(v_snapshot, v_parsed)
+      end
+    catch
+      // Exception fallback must preserve batch shape and silence notification
+      // elements; single rb_lsp_error_fallback would violate JSON-RPC shape.
+      set v_res to {state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32603, "Internal error")}
+    end
+  end
+  if v_res is nothing then
+    set v_res to {state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32603, "Internal error")}
+  end
+  if v_snap.ok is not yes then
+    try
+      set v_res.state to v_snapshot
+    catch
+      set v_res to {state: v_snapshot, response: rb_lsp_fallback_for_meta(v_meta, -32603, "Internal error")}
+    end
+  end
+  give rb_lsp_result_public(v_res)
+end
+to handle_frame(v_state, v_frame)
+  import rb_lsp_internal as Core
+  let v_restored = v_state
+  let v_snap = rb_lsp_snapshot_info(v_restored)
+  let v_snapshot = v_snap.state
+  let v_res = {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+  if v_snap.ok is not yes then
+    give rb_lsp_result_public(v_res)
+  end
+  try
+    set v_res to Core.handle_frame(v_snapshot, v_frame)
+  catch
+    // Atomic rollback contract: on unexpected escape return the pre-entry
+    // snapshot and report no committed progress so callers resend the full
+    // frame rather than duplicating partially committed mutations.
+    set v_res to {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+  end
+  if v_res is nothing then
+    set v_res to {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+  end
+  if v_snap.ok is not yes then
+    try
+      set v_res.state to v_snapshot
+    catch
+      set v_res to {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+    end
+  end
+  give rb_lsp_result_public(v_res)
+end
+to handle_stream(v_state, v_raw)
+  import rb_lsp_internal as Core
+  let v_restored = v_state
+  let v_snap = rb_lsp_snapshot_info(v_restored)
+  let v_snapshot = v_snap.state
+  let v_res = {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+  if v_snap.ok is not yes then
+    give rb_lsp_result_public(v_res)
+  end
+  try
+    set v_res to Core.handle_stream(v_snapshot, v_raw)
+  catch
+    // Atomic rollback contract: on unexpected escape return the pre-entry
+    // snapshot and report no committed progress so callers resend the full
+    // stream rather than duplicating partially committed mutations.
+    set v_res to {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+  end
+  if v_res is nothing then
+    set v_res to {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+  end
+  if v_snap.ok is not yes then
+    try
+      set v_res.state to v_snapshot
+    catch
+      set v_res to {state: v_snapshot, response: nothing, status: "error", consumed: 0, error: "internal error", state_mutated: no}
+    end
+  end
+  give rb_lsp_result_public(v_res)
+end
+to lookup_document(v_state, v_uri)
+  import rb_lsp_internal as Core
+  let ld_out = nothing
+  try
+    let v_proj = rb_lsp_project_state(v_state, no)
+    if v_proj.ok is yes and v_proj.state.boundary_validated is yes then
+      if rb_lsp_is_text(v_uri) and rb_lsp_utf8_len(v_uri, 24576) > 0 and not rb_lsp_uri_query_c0_bad(v_uri) then
+        let v_raw = nothing
+        try
+          set v_raw to Core.lookup_document(v_proj.state, v_uri)
+        catch
+          set v_raw to nothing
+        end
+        if rb_lsp_is_record(v_raw) then
+          let v_ru = v_raw.uri
+          let v_rl = v_raw.language_id
+          let v_rv = v_raw.version
+          let v_rt = v_raw.text
+          let v_ru_canon = no
+          try
+            if Core.uri_stored_canonical_ok(v_ru) is yes then
+              set v_ru_canon to yes
+            end
+          catch
+            set v_ru_canon to no
+          end
+          if v_ru_canon is yes and rb_lsp_utf8_len(v_ru, 24576) > 0 and rb_lsp_utf8_len(v_rl, 256) > 0 and not rb_lsp_ctrl_space_bad(v_rl) and rb_lsp_utf8_len(v_rt, 1048576) >= 0 and rb_lsp_int_ok(v_rv, 0, 2147483647) then
+            // Rebuild an independent copy only when the internal result exactly
+            // matches a validated document from the projected state snapshot.
+            // A malformed, aliased, or internally injected result never escapes.
+            let v_match = no
+            let v_docs = v_proj.state.documents
+            let v_i = 0
+            while v_i < length of v_docs
+              let v_d = v_docs[v_i]
+              if v_d.uri is v_ru and v_d.language_id is v_rl and v_d.version is v_rv and v_d.text is v_rt then
+                set v_match to yes
+              end
+              set v_i to v_i + 1
+            end
+            if v_match then
+              set ld_out to {uri: v_ru, language_id: v_rl, version: v_rv, text: v_rt}
+            end
+          end
+        end
+      end
+    end
+  catch
+    set ld_out to nothing
+  end
+  give ld_out
+end
+to decode_frames_bounded(v_raw, v_cap)
+  import rb_lsp_internal as Core
+  let v_res = {frames: [], consumed: 0, status: "error"}
+  try
+    set v_res to Core.decode_frames_bounded(v_raw, v_cap)
+  catch
+    set v_res to {frames: [], consumed: 0, status: "error"}
+  end
+  give v_res
+end
+to state_digest_scan_count()
+  // Read-only process-local counter of authoritative full-workspace digest
+  // scans.  Used by the deterministic regression test to prove hot-path
+  // messages do not rescan workspace bytes.
+  import rb_lsp_internal as Core
+  let v_count = -1
+  try
+    set v_count to Core.state_digest_scan_count()
+  catch
+    set v_count to -1
+  end
+  give v_count
+end
+to entropy_gate_selftest()
+  // Read-only pure deterministic self-test of the secret entropy gate
+  // (malformed/duplicate UUID samples and clock failure must fail closed).
+  // Exposes no secret material and cannot enable or override production mode.
+  import rb_lsp_internal as Core
+  let v_out = {ok: no, malformed_rejected: no, duplicate_rejected: no, clock_failure_rejected: no, valid_accepted: no, selftest_failure_rejected: no}
+  try
+    set v_out to Core.entropy_gate_selftest()
+  catch
+    let v_ign = 0
+  end
+  give v_out
+end
+to crypto_selftest()
+  // Read-only deterministic crypto hardening self-test (RFC 4231 vectors 1-7,
+  // raw NUL/high-byte keys, malformed pad/hex inputs, poisoned MAC state).
+  // Exposes booleans only; production_ready stays no while blocked by core.
+  import rb_lsp_internal as Core
+  let v_out = {ok: no, vectors_all: no, raw_key_vectors: no, malformed_key_rejected: no, malformed_pad_rejected: no, poisoned_state_rejected: no, mac_ready: no, production_ready: no, blocked_by_core: yes}
+  try
+    set v_out to Core.crypto_selftest()
+  catch
+    let v_ign = 0
+  end
+  give v_out
+end
+to cache_recovery_selftest()
+  // Read-only pure deterministic self-test of the isolated restore-failure
+  // poison sentinel recovery path; never touches production cache cells.
+  import rb_lsp_internal as Core
+  let v_out = {ok: no, poison_refilled: no, poison_read_rejected: no, replacement_healed: no, set_if_empty_healed: no, set_if_empty_skipped: no, set_if_empty_list_healed: no, set_if_empty_list_skipped: no}
+  try
+    set v_out to Core.cache_recovery_selftest()
+  catch
+    let v_ign = 0
+  end
+  give v_out
+end
+export new_state, json_parse, json_encode, json_rpc_response_valid, encode_frame, decode_frame, decode_frames, decode_frames_status, decode_frame_status, handle_message, handle_json, handle_frame, handle_stream, lookup_document, decode_frames_bounded, state_digest_scan_count, entropy_gate_selftest, cache_recovery_selftest, crypto_selftest
+end

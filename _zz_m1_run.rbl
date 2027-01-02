@@ -1,0 +1,4 @@
+import _zz_m1 as M
+let n = 16383
+say to_text(M.outer(1))
+say to_text(n)

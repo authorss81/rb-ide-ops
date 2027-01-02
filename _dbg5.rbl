@@ -1,0 +1,14 @@
+import rb_lsp as Lsp
+let t_ascii_frame = "Content-Length: 2\r\n\r\n{}"
+let t_split_i = 1
+while t_split_i < length of t_ascii_frame
+  let t_split_dec = Lsp.decode_frames(text.slice(t_ascii_frame, 0, t_split_i))
+  if t_split_dec.status is not "partial" then
+    say "BAD at " + to_text(t_split_i) + " status=" + t_split_dec.status
+  end
+  if t_split_dec.consumed is not 0 then
+    say "BAD consumed at " + to_text(t_split_i)
+  end
+  set t_split_i to t_split_i + 1
+end
+say "ok"

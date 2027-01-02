@@ -1,0 +1,12 @@
+import rb_lsp as Lsp
+to main()
+  let st = Lsp.new_state()
+  let ri = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}")
+  say "init resp: " + to_text(ri.response)
+  say "init state init=" + to_text(ri.state.initialized) + " ready=" + to_text(ri.state.client_ready)
+  let rn = Lsp.handle_json(ri.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  say "notif resp: " + to_text(rn.response) + " ready=" + to_text(rn.state.client_ready) + " docs=" + to_text(length of rn.state.documents)
+  let ro = Lsp.handle_json(rn.state, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"hello\"}}}")
+  say "open resp: " + to_text(ro.response) + " docs=" + to_text(length of ro.state.documents)
+end
+main()

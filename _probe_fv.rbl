@@ -1,0 +1,17 @@
+module fvm
+let my_append = append
+to t()
+  let xs = []
+  my_append("xs", 1)
+  give xs
+end
+export t
+end
+import fvm as FM
+to append(n, v)
+  say "SPOOF"
+end
+to main()
+  say FM.t()
+end
+main()

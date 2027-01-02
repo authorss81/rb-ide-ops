@@ -1,0 +1,42 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: UTF-8 validator rejects overlong surrogates and out-of-range scalars"
+    import TreeSitterRedblue
+    // Canonical upper and lower boundaries of each UTF-8 length class.
+    expect TreeSitterRedblue.utf8_valid_bytes([194, 128]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([223, 191]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([224, 160, 128]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([237, 159, 191]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([238, 128, 128]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([239, 191, 191]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([240, 144, 128, 128]) to be yes
+    expect TreeSitterRedblue.utf8_valid_bytes([244, 143, 191, 191]) to be yes
+    // Overlong 2/3/4-byte encodings.
+    expect TreeSitterRedblue.utf8_valid_bytes([192, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([193, 191]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([224, 128, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([224, 159, 191]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, 128, 128, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, 143, 191, 191]) to be no
+    // UTF-16 surrogate range U+D800..U+DFFF.
+    expect TreeSitterRedblue.utf8_valid_bytes([237, 160, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([237, 191, 191]) to be no
+    // Above U+10FFFF and invalid lead bytes.
+    expect TreeSitterRedblue.utf8_valid_bytes([244, 144, 128, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([245, 128, 128, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([254]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([255]) to be no
+    // Truncated scalars and stray continuation bytes.
+    expect TreeSitterRedblue.utf8_valid_bytes([224, 160]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, 144, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([191]) to be no
+    // The byte-boundary helper must reject all offsets into invalid text.
+    expect TreeSitterRedblue.byte_boundary_ok(0, [237, 160, 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(1, [237, 160, 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(3, [237, 160, 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [244, 144, 128, 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [240, 128, 128, 128]) to be no
+end
+

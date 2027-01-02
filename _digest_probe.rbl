@@ -1,0 +1,20 @@
+import rb_lsp as Lsp
+import rb_lsp_test as T
+let s = T.t_init_state()
+let o1 = Lsp.handle_json(s, T.t_open_msg("file:///workspace/a.rbl", "redblue", 1, "one"))
+let o2 = Lsp.handle_json(o1.state, T.t_open_msg("file:///workspace/b.rbl", "redblue", 1, "two"))
+let d2 = o2.state.validation_docs_digest
+expect d2 is not nothing to be yes
+let c1 = Lsp.handle_json(o2.state, T.t_change_full_msg("file:///workspace/a.rbl", 2, "ONE"))
+expect c1.state.validation_docs_digest is not d2 to be yes
+let c2 = Lsp.handle_json(c1.state, T.t_change_full_msg("file:///workspace/b.rbl", 2, "TWO"))
+expect Lsp.lookup_document(c2.state, "file:///workspace/a.rbl").text to be "ONE"
+expect Lsp.lookup_document(c2.state, "file:///workspace/b.rbl").text to be "TWO"
+let x = Lsp.handle_json(c2.state, T.t_close_msg("file:///workspace/a.rbl"))
+expect Lsp.lookup_document(x.state, "file:///workspace/a.rbl") is nothing to be yes
+expect Lsp.lookup_document(x.state, "file:///workspace/b.rbl").text to be "TWO"
+expect x.state.validation_docs_digest is not nothing to be yes
+let y = Lsp.handle_json(x.state, T.t_open_msg("file:///workspace/a.rbl", "redblue", 3, "again"))
+expect Lsp.lookup_document(y.state, "file:///workspace/a.rbl").text to be "again"
+expect y.state.validation_docs_digest is not x.state.validation_docs_digest to be yes
+say "DIGEST PROBE OK"

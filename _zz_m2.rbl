@@ -1,0 +1,8 @@
+import rb_lsp as Lsp
+let n = 16383
+say "before direct: " + to_text(n)
+let x = Lsp.json_encode(123)
+say "after json_encode: " + to_text(n)
+let y = Lsp.json_parse("[0]")
+say "after json_parse: " + to_text(n)
+say "n type: " + type(n)

@@ -1,0 +1,26 @@
+import TreeSitterRedblue
+test "theorems: both and either match truth tables"
+    import TreeSitterRedblue
+    set src to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "call", yes, 0, 4),
+        TreeSitterRedblue.node(2, "(", no, 4, 5),
+        TreeSitterRedblue.node(1, "identifier", yes, 5, 9)
+    ])
+    set left to TreeSitterRedblue.named_pattern("call")
+    set right to TreeSitterRedblue.named_pattern("identifier")
+    set both to TreeSitterRedblue.both_pattern(left, right)
+    set either to TreeSitterRedblue.either_pattern(left, right)
+    for each n in src.nodes
+        set l to TreeSitterRedblue.matches(left, n)
+        set r to TreeSitterRedblue.matches(right, n)
+        expect TreeSitterRedblue.matches(both, n) to be (l and r)
+        expect TreeSitterRedblue.matches(either, n) to be (l or r)
+    end
+end
+
+test "theorems: malformed patterns and trees are rejected"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.pattern_valid({tag: "bogus"}) to be no
+    expect TreeSitterRedblue.pattern_valid(nothing) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree(nothing)) to be no
+end

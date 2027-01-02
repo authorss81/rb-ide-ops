@@ -1,0 +1,33 @@
+module fm3
+to t1()
+  let cap_type_of = type_of
+  give cap_type_of([1])
+end
+to t2()
+  let cap_to_text = to_text
+  give cap_to_text(123)
+end
+to t3()
+  let cap_append = append
+  let xs = []
+  cap_append("xs", 5)
+  give xs
+end
+export t1, t2, t3
+end
+import fm3 as FM3
+to type_of(v)
+  give "SPOOFED"
+end
+to to_text(v)
+  give "SPOOF_TEXT"
+end
+to append(n, v)
+  say "SPOOF_APPEND"
+end
+to main()
+  say FM3.t1()
+  say FM3.t2()
+  say FM3.t3()
+end
+main()

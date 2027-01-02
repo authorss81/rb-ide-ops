@@ -1,0 +1,12 @@
+import rb_lsp as Lsp
+import rb_lsp_test as T
+let forged = {initialized: yes, shutdown: no, exited: no, documents: "bad", total_bytes: 0, total_uri_bytes: 0, boundary_validated: yes, validation_generation: 0, validation_token: "x", validation_docs_digest: "x", position_encoding: "utf-16", client_ready: yes, session_id: "forged"}
+let r1 = Lsp.handle_json(forged, "{\"jsonrpc\":\"2.0\",\"id\":\"req-abc\",\"method\":\"shutdown\"}")
+let o1 = Lsp.json_parse(r1.response)
+expect T.t_jget(o1, "id") is "req-abc" to be yes
+let r2 = Lsp.handle_json(forged, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"shutdown\"}")
+let o2 = Lsp.json_parse(r2.response)
+expect T.t_jget(o2, "id") is 42 to be yes
+let r3 = Lsp.handle_json(forged, "{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}")
+expect r3.response is nothing to be yes
+say "ID PROBE OK"

@@ -1,0 +1,17 @@
+to main()
+  let pat = "\\A((?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*)(\"|\\z)"
+  for each s in ["abc\"tail", "a\\uD83D\\uDE00b\"tail", "é😀\"", "a\nb\"", "a\\q\"", "", "abc", "abc\\", "a\\/b\""]
+    let m = regex.match(s, pat)
+    if m is nothing then
+      say "IN " + to_text(bytes.from_text(s)) + " => nothing"
+    else
+      say "IN " + to_text(bytes.from_text(s)) + " => g1=" + to_text(m.groups[1]) + " g2=" + to_text(m.groups[2]) + " finish=" + to_text(m.finish) + " len_m=" + to_text(length of m.text)
+    end
+  end
+  try
+    say regex.match("abcdef", "cd", 1)
+  catch e
+    say "regex.match 3 args err"
+  end
+end
+main()

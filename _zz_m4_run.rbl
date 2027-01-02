@@ -1,0 +1,4 @@
+import _zz_m4 as M
+let n = 123
+let r = M.nonpriv_fn(5)
+say "nonpriv caller n=" + to_text(n)

@@ -1,0 +1,16 @@
+import rb_lsp as Lsp
+to main()
+  let st = Lsp.new_state()
+  let ri = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let rn = Lsp.handle_json(ri.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  let st0 = rn.state
+  let s = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"hello\"}}}"
+  let i = 0
+  while i < 20
+    let r = Lsp.handle_json(st0, s)
+    set st0 to r.state
+    set i to i + 1
+  end
+  console_error("final docs=" + to_text(length of st0.documents))
+end
+main()

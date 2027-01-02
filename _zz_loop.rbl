@@ -1,0 +1,10 @@
+let t_arr_nodes = "["
+let t_ni = 0
+while t_ni < 16383
+  if t_ni > 0 then
+    set t_arr_nodes to t_arr_nodes + ","
+  end
+  set t_arr_nodes to t_arr_nodes + "0"
+  set t_ni to t_ni + 1
+end
+say "LOOP DONE " + to_text(length of t_arr_nodes)

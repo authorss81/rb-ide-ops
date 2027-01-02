@@ -1,0 +1,5 @@
+import rb_lsp as Lsp
+import rb_lsp_theorems as Theorems
+say "has=" + to_text(Lsp.new_state().initialized)
+let ok = Theorems.verify_lean_theorems()
+say "th=" + to_text(ok)

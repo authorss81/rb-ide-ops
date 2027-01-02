@@ -1,0 +1,20 @@
+to t(name, f)
+  say name + " => " + f
+end
+to main()
+  try say "sort: " + to_text(list.sort([3,1,2])) catch e say "sort no: " + to_text(e) end
+  try say "reverse: " + to_text(list.reverse([1,2])) catch e say "reverse no: " + to_text(e) end
+  try say "take: " + to_text(list.take([1,2,3], 2)) catch e say "take no: " + to_text(e) end
+  try say "skip: " + to_text(list.skip([1,2,3], 1)) catch e say "skip no: " + to_text(e) end
+  try say "join: " + to_text(list.join([[1],[2]])) catch e say "join no: " + to_text(e) end
+  try say "concat: " + to_text(list.concat([1],[2])) catch e say "concat no: " + to_text(e) end
+  try say "append: " + to_text(list.append([1],2)) catch e say "append no: " + to_text(e) end
+  try say "slice: " + to_text(list.slice([1,2,3],0,1)) catch e say "slice no: " + to_text(e) end
+  try say "insert: " + to_text(list.insert([1,3],1,2)) catch e say "insert no: " + to_text(e) end
+  try say "remove: " + to_text(list.remove([1,2],0)) catch e say "remove no: " + to_text(e) end
+  try say "sum: " + to_text(list.sum([1,2])) catch e say "sum no: " + to_text(e) end
+  try say "keys: " + to_text(list.keys([1])) catch e say "keys no: " + to_text(e) end
+  try say "contains: " + to_text(list.contains([1],1)) catch e say "contains no: " + to_text(e) end
+  try say "index_of: " + to_text(list.index_of([1],1)) catch e say "index_of no: " + to_text(e) end
+end
+main()

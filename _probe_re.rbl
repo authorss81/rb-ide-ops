@@ -1,0 +1,6 @@
+to main()
+  say regex.is_match("abcd", "\\A(?:[0-7][0-9a-f])*\\z")
+  say regex.is_match("a", "[\\x00-\\x1f]")
+  say json.parse("{\"a\": 1}")
+end
+main()

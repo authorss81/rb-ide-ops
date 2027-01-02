@@ -1,0 +1,13 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: byte boundary helper rejects malformed sources at every offset"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.byte_boundary_ok(0, [256]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [65, 300]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [195, 40]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, []) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(2, [195, 169]) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(1, [195, 169]) to be no
+end
+

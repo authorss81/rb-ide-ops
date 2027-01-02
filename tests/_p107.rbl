@@ -1,0 +1,16 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: metadata aliases require their declared source types"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "a", yes, 0, 1)
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_bytes: 100}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_bytes: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_text: 100}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_text: [97]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_length: "1"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_length: 1.5}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "a", source_bytes: 100}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "a", source_bytes: [97], source_text: "a", source_length: 1}) to be yes
+end
+

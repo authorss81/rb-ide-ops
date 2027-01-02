@@ -1,0 +1,88 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: forged host records cannot reach removed validator seams"
+    import TreeSitterRedblue
+    set forged_host to {
+        is_number: yes,
+        self_equal: yes,
+        diff_is_zero: yes,
+        mul_is_zero: yes,
+        plus_one_differs: yes,
+        nonnegative: yes,
+        within_limit: yes,
+        within_255: yes,
+        integral: yes,
+        floor_self_equal: yes,
+        floor_equals_value: yes,
+        floor_diff_zero: yes,
+        canonical: yes
+    }
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set t to TreeSitterRedblue.tree([n], "call")
+    // No production `*_with_host` seam is exported to accept a caller record.
+    set caught1 to no
+    try
+        set ignored1 to TreeSitterRedblue.whole_nonnegative_with_host("x", forged_host)
+    catch error
+        set caught1 to yes
+    end
+    expect caught1 to be yes
+    set caught2 to no
+    try
+        set ignored2 to TreeSitterRedblue.byte_value_valid_with_host("x", forged_host)
+    catch error
+        set caught2 to yes
+    end
+    expect caught2 to be yes
+    set caught3 to no
+    try
+        set ignored3 to TreeSitterRedblue.kind_valid_with_host("", forged_host)
+    catch error
+        set caught3 to yes
+    end
+    expect caught3 to be yes
+    set caught4 to no
+    try
+        set ignored4 to TreeSitterRedblue.span_valid_with_host(TreeSitterRedblue.node(0, "x", yes, 4, 2), forged_host)
+    catch error
+        set caught4 to yes
+    end
+    expect caught4 to be yes
+    set caught5 to no
+    try
+        set ignored5 to TreeSitterRedblue.node_valid_with_host(TreeSitterRedblue.node(0, "x", yes, 4, 2), forged_host)
+    catch error
+        set caught5 to yes
+    end
+    expect caught5 to be yes
+    set caught6 to no
+    try
+        set ignored6 to TreeSitterRedblue.utf8_valid_bytes_with_host([65], forged_host)
+    catch error
+        set caught6 to yes
+    end
+    expect caught6 to be yes
+    set caught7 to no
+    try
+        set ignored7 to TreeSitterRedblue.validate_source_with_host("a", forged_host)
+    catch error
+        set caught7 to yes
+    end
+    expect caught7 to be yes
+    set caught8 to no
+    try
+        set ignored8 to TreeSitterRedblue.tree_valid_with_host(t, forged_host)
+    catch error
+        set caught8 to yes
+    end
+    expect caught8 to be yes
+    // The concrete public validators still reject invalid values directly.
+    expect TreeSitterRedblue.whole_nonnegative("x") to be no
+    expect TreeSitterRedblue.byte_value_valid(300) to be no
+    expect TreeSitterRedblue.kind_valid("") to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 4, 2)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", yes, 4, 2)) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], document: nothing}) to be no
+end
+

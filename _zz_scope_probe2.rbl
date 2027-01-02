@@ -1,0 +1,23 @@
+to f1(a)
+  let loc1 = 100
+  set a to a + 1
+  give a + loc1
+end
+to f2(a)
+  let loc1 = 5
+  let r = f1(a)
+  say "f2: a=" + to_text(a) + " loc1=" + to_text(loc1) + " r=" + to_text(r)
+  give a
+end
+say "f2(10)=" + to_text(f2(10))
+say "loc1 at top=" + to_text(loc1)
+say "a at top=" + to_text(a)
+
+to fact(n)
+  if n <= 1 then
+    give 1
+  end
+  let sub = fact(n - 1)
+  give n * sub
+end
+say "fact(5)=" + to_text(fact(5))

@@ -1,0 +1,33 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: node and pattern kinds reject control characters and NUL"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.kind_valid("call") to be yes
+    expect TreeSitterRedblue.kind_valid("") to be no
+    expect TreeSitterRedblue.kind_valid("a" + "\u0000" + "b") to be no
+    expect TreeSitterRedblue.kind_valid("a\nb") to be no
+    expect TreeSitterRedblue.kind_valid("a\tb") to be no
+    expect TreeSitterRedblue.kind_valid("\u007f") to be no
+    expect TreeSitterRedblue.kind_valid("\u0085") to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "a" + "\u0000", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "a\nb", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a\tb", yes, 0, 1)])) to be no
+    expect TreeSitterRedblue.pattern_valid(TreeSitterRedblue.named_pattern("a" + "\u0000")) to be no
+    expect TreeSitterRedblue.pattern_valid(TreeSitterRedblue.anonymous_pattern("a\nb")) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "named", kind: "a\tb"}) to be no
+    // Unicode normalization is the caller's responsibility: exact scalar
+    // equality distinguishes precomposed NFC from decomposed NFD sequences.
+    set nfc to "\u00e9"
+    set nfd to "e\u0301"
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, nfc, yes, 0, 2)) to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(1, nfd, yes, 0, 3)) to be yes
+    set src to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, nfc, yes, 0, 2),
+        TreeSitterRedblue.node(1, nfd, yes, 2, 5)
+    ], nfc + nfd)
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.named_pattern(nfc), src) to be [0]
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.named_pattern(nfd), src) to be [1]
+end
+

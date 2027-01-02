@@ -1,0 +1,17 @@
+module _zz_m3
+private to priv_fn(v)
+  let n = 64
+  give v
+end
+to pub_fn(v)
+  let n = 999
+  let r = priv_fn(v)
+  give n
+end
+to pub_caller()
+  let n = 123
+  let r = priv_fn(5)
+  give n
+end
+export pub_fn, pub_caller
+end

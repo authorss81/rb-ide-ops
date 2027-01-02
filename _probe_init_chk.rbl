@@ -1,0 +1,6 @@
+import rb_lsp as Lsp
+let s = Lsp.new_state()
+say "state: " + to_text(s)
+let r = Lsp.handle_json(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+say "resp: " + to_text(r.response)
+say "init: " + to_text(r.state.initialized)

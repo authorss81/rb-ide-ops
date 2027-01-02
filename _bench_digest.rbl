@@ -1,0 +1,14 @@
+import rb_lsp as Lsp
+let s = "q"
+while length of s < 1048576
+  set s to s + s
+end
+set s to text.slice(s, 0, 1048576)
+let docs = [{uri: "file:///a.rbl", language_id: "redblue", version: 1, text: s}]
+say "built"
+let j = 0
+while j < 20
+  let v = Lsp.rb_validated_docs_digest_v1(docs)
+  set j to j + 1
+end
+say "done"

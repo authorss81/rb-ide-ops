@@ -1,0 +1,20 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: all_spans_valid is non-vacuous for structural and pattern defects"
+    import TreeSitterRedblue
+    set crossing to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 5),
+        TreeSitterRedblue.node(1, "b", yes, 3, 8)
+    ])
+    set oob to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 4)], "abc")
+    set bad_utf8 to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 2)], [195, 40])
+    set valid_src to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 2)], "é")
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), crossing) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), oob) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), bad_utf8) to be no
+    expect TreeSitterRedblue.all_spans_valid({tag: "bogus"}, valid_src) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.named_pattern("absent"), valid_src) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.named_pattern("a"), valid_src) to be yes
+end
+

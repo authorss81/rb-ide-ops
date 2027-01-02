@@ -1,0 +1,66 @@
+import rb_lsp as Lsp
+
+to make_big(n, ch)
+  let s = ch
+  while length of s < n
+    set s to s + s
+  end
+  give text.slice(s, 0, n)
+end
+
+to open_n(id, uri, ver, text_body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + uri + "\",\"languageId\":\"redblue\",\"version\":" + to_text(ver) + ",\"text\":\"" + text_body + "\"}}}"
+end
+
+to ms_since(t0, t1)
+  give (t1.seconds-t0.seconds)*1000 + math.floor((t1.nanoseconds-t0.nanoseconds)/1000000)
+end
+
+to main()
+  let st = Lsp.new_state()
+  let t0 = time.now()
+  let ri = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  st = ri.state
+  let rn = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  st = rn.state
+  let t1 = time.now()
+  console_error("init: ms=" + to_text(ms_since(t0, t1)))
+
+  let r1 = Lsp.handle_json(st, open_n(2, "file:///a.rbl", 1, "hello"))
+  let t2 = time.now()
+  console_error("small open: docs=" + to_text(length of r1.state.documents) + " ms=" + to_text(ms_since(t1, t2)))
+  st = r1.state
+
+  let big = make_big(1048576, "m")
+  let rbig = Lsp.handle_json(st, open_n(3, "file:///big.rbl", 1, big))
+  let t3 = time.now()
+  console_error("1MiB open: docs=" + to_text(length of rbig.state.documents) + " total_bytes=" + to_text(rbig.state.total_bytes) + " ms=" + to_text(ms_since(t2, t3)))
+  st = rbig.state
+
+  let k = 0
+  while k < 7
+    let r = Lsp.handle_json(st, open_n(10 + k, "file:///big" + to_text(k) + ".rbl", 1, big))
+    set st to r.state
+    set k to k + 1
+    console_error("  1MiB open #" + to_text(k + 1) + " docs=" + to_text(length of st.documents) + " total_bytes=" + to_text(st.total_bytes))
+  end
+  let t4 = time.now()
+  console_error("8x1MiB total ms=" + to_text(ms_since(t3, t4)))
+
+  // Fresh state: 1024 small docs
+  let st2 = rn.state
+  let t5 = time.now()
+  let i = 0
+  let okc = 0
+  while i < 1024
+    let r = Lsp.handle_json(st2, open_n(1000 + i, "file:///u" + to_text(i) + ".rbl", 1, "x"))
+    set st2 to r.state
+    if length of st2.documents > i then
+      set okc to okc + 1
+    end
+    set i to i + 1
+  end
+  let t6 = time.now()
+  console_error("1024 opens: okc=" + to_text(okc) + " docs=" + to_text(length of st2.documents) + " ms=" + to_text(ms_since(t5, t6)))
+end
+main()

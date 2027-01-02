@@ -1,0 +1,12 @@
+import TreeSitterRedblue
+test "bench"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < 500
+        append("ns", {id: i, kind: "leaf", named: yes, start_byte: i*2, end_byte: i*2+1})
+        set i to i + 1
+    end
+    set src to {nodes: ns, source: text.pad("", 1000, "a")}
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+end

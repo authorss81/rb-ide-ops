@@ -1,0 +1,85 @@
+import rb_lsp as Lsp
+// JSON
+say "u0041=" + to_text(Lsp.json_encode(Lsp.json_parse("\"\\u0041\"")))
+say "pair=" + to_text(Lsp.json_encode(Lsp.json_parse("\"\\uD83D\\uDE00\"")))
+say "hsur=" + to_text(Lsp.json_parse("\"\\uD83D\""))
+say "lsur=" + to_text(Lsp.json_parse("\"\\uDE00\""))
+say "nul=" + to_text(Lsp.json_encode(Lsp.json_parse("\"a\\u0000b\"")))
+say "dupesc=" + to_text(Lsp.json_parse("{\"a\":1,\"\\u0061\":2}"))
+say "dupmix=" + to_text(Lsp.json_parse("{\"é\":1,\"e\u0301\":2}"))
+say "nesteddup=" + to_text(Lsp.json_parse("{\"x\":{\"a\":1,\"a\":2}}"))
+let d128 = "["
+let i=0
+while i<128
+  set d128 to d128 + "["
+  set i to i+1
+end
+set i to 0
+while i<128
+  set d128 to d128 + "]"
+  set i to i+1
+end
+say "d128=" + to_text(Lsp.json_parse(d128) is not nothing)
+let d129 = "[" + d128 + "]"
+say "d129=" + to_text(Lsp.json_parse(d129))
+// framing statuses
+let f = "Content-Length: 2\r\n\r\n{}"
+say "low=" + to_text(Lsp.decode_frame("content-length: 2\r\n\r\n{}"))
+say "ctype=" + to_text(Lsp.decode_frame("Content-Type: application/vscode-jsonrpc\r\nContent-Length: 2\r\n\r\n{}"))
+say "dupCL=" + to_text(Lsp.decode_frame("Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}"))
+say "leadws=" + to_text(Lsp.decode_frame(" Content-Length: 2\r\n\r\n{}"))
+say "trailws=" + to_text(Lsp.decode_frame("Content-Length: 2 \r\n\r\n{}"))
+say "huge=" + to_text(Lsp.decode_frame("Content-Length: 999999999999999999999999\r\n\r\n{}"))
+say "nonascii=" + to_text(Lsp.decode_frame("Content-Length: ２\r\n\r\n{}"))
+let tg = Lsp.decode_frames(f + "junk")
+say "trail=" + tg.status + ":" + to_text(tg.consumed) + ":" + to_text(length of tg.frames)
+let tg2 = Lsp.decode_frame_status(f + "junk")
+say "trailfs=" + tg2.status + ":" + to_text(tg2.consumed) + ":" + to_text(tg2.payload)
+let ph = Lsp.decode_frame_status("Content-Len")
+say "ph=" + ph.status + ":" + to_text(ph.consumed)
+let pb = Lsp.decode_frame_status("Content-Length: 5\r\n\r\nab")
+say "pb=" + pb.status + ":" + to_text(pb.consumed)
+let tgd = Lsp.decode_frames(f + "junk")
+say "tgfields=" + tg.status + ":" + to_text(tg.consumed) + ":" + to_text(tg.frames)
+// lifecycle shapes
+let s0=Lsp.new_state()
+let r0=Lsp.handle_json(s0,"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+say "init=" + r0.response
+let rbad=Lsp.handle_json(s0,"{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"shutdown\"}")
+say "boolid=" + rbad.response
+let rnull=Lsp.handle_json(s0,"{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"shutdown\"}")
+say "nullid=" + rnull.response
+let rempty=Lsp.handle_json(s0,"[]")
+say "emptybatch=" + rempty.response
+let rmix=Lsp.handle_json(s0,"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"},{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"},7]")
+say "mixbatch=" + rmix.response
+let rdup=Lsp.handle_json(r0.state,"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{}}")
+say "dupinit=" + rdup.response
+let rbadinit=Lsp.handle_json(s0,"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\",\"params\":7}")
+say "badinit=" + rbadinit.response
+// URI
+let st = Lsp.handle_json(s0,"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}").state
+let st = Lsp.handle_json(st,"{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").state
+let op=Lsp.handle_json(st,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/Test.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}")
+say "posixupper=" + to_text(Lsp.lookup_document(op.state,"file:///workspace/Test.rbl") is not nothing)
+say "posixlower=" + to_text(Lsp.lookup_document(op.state,"file:///workspace/test.rbl") is nothing)
+say "upperfile=" + to_text(Lsp.lookup_document(Lsp.handle_json(st,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"FILE:///workspace/Test.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}").state,"file:///workspace/Test.rbl") is not nothing)
+say "localhost=" + to_text(Lsp.lookup_document(Lsp.handle_json(st,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://localhost/workspace/Test.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}").state,"file:///workspace/Test.rbl"))
+for each baduri in ["file:///workspace/../a.rbl","file:///workspace/%2e%2e/a.rbl","file:///workspace/a%2fb.rbl","file:///workspace/a%252fb.rbl","file:///workspace\\a.rbl","file:///workspace/CON.rbl","file:///workspace/a.rbl:ads"]
+  let br=Lsp.handle_json(st,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + baduri + "\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}")
+  say "baduri " + baduri + " docs=" + to_text(length of br.state.documents)
+end
+// document edges
+let dobj = op.state
+let op2=Lsp.handle_json(op.state,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/Test.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"new\"}}}")
+say "dupsame=" + Lsp.lookup_document(op2.state,"file:///workspace/Test.rbl").text
+let op3=Lsp.handle_json(op.state,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/Test.rbl\",\"languageId\":\"redblue\",\"version\":2,\"text\":\"new\"}}}")
+say "duphigher=" + Lsp.lookup_document(op3.state,"file:///workspace/Test.rbl").text
+let nochange=Lsp.handle_json(op.state,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/Test.rbl\",\"version\":2},\"contentChanges\":[]}}")
+say "nochange=" + to_text(Lsp.lookup_document(nochange.state,"file:///workspace/Test.rbl").version)
+let rl10=Lsp.handle_json(op.state,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/Test.rbl\",\"version\":2},\"contentChanges\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"rangeLength\":1.0,\"text\":\"y\"}]}}")
+say "rl10=" + Lsp.lookup_document(rl10.state,"file:///workspace/Test.rbl").text
+let closeunk=Lsp.handle_json(op.state,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/unknown.rbl\"}}}")
+say "closeunk=" + to_text(length of closeunk.state.documents)
+let nuldoc=Lsp.handle_json(st,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/nul.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"a\\u0000b\"}}}")
+say "nuldoc=" + Lsp.lookup_document(nuldoc.state,"file:///workspace/nul.rbl").text

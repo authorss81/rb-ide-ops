@@ -1,0 +1,8 @@
+to main()
+  say regex.match("a\\nb", "\\A((?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*)")
+  say regex.match("a\\u0041b", "\\A(?:[^\"\\\\\\x00-\\x1f]|\\\\u[0-9a-fA-F]{4})*\\z")
+  say regex.match("a\\u0041b", "\\A(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:u[0-9a-fA-F]{4}))*\\z")
+  say regex.match("a\\nb", "\\A[^\"\\\\\\x00-\\x1f]*\\z")
+  say regex.match("\\n", "\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4})")
+end
+main()

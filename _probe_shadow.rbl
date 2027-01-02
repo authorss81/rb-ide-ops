@@ -1,0 +1,46 @@
+module shadow_inner
+to probe_type(v)
+  try
+    give type_of(v)
+  catch e
+    give "threw"
+  end
+end
+to probe_math(x)
+  try
+    give math.floor(x)
+  catch e
+    give "threw"
+  end
+end
+to probe_listlen(v)
+  try
+    give list.length(v)
+  catch e
+    give "threw"
+  end
+end
+to probe_re()
+  try
+    give regex_match("abc", "b").start
+  catch e
+    give "threw"
+  end
+end
+to probe_is_list(v)
+  try
+    give is_list(v)
+  catch e
+    give "threw"
+  end
+end
+export probe_type, probe_math, probe_listlen, probe_re, probe_is_list
+end
+
+import shadow_inner as SI
+to main()
+  say SI.probe_type([1])
+  let type_of = "spoofed_string_fn"
+  say "type_of shadowed by string: " + SI.probe_type([1])
+end
+main()

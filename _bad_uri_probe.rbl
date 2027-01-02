@@ -1,0 +1,63 @@
+import rb_lsp as Lsp
+to t_init_state()
+  let r0 = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  let r1 = Lsp.handle_json(r0.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+  give r1.state
+end
+to esc(x)
+  let y = text.replace(x, "\\", "\\\\")
+  give text.replace(y, "\"", "\\\"")
+end
+to openmsg(u)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc(u) + "\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}"
+end
+let st = t_init_state()
+let base = Lsp.handle_json(st, openmsg("file:///workspace/baseline.rbl"))
+  let uris = [
+    "file:///workspace/%2fetc/passwd.rbl",
+    "file:///workspace/%2Fetc/passwd.rbl",
+    "file:///workspace/a%2fb.rbl",
+    "file:///workspace/%252e%252e/a.rbl",
+    "file:///workspace/..\\a.rbl",
+    "file:///workspace/a\\b.rbl",
+    "file:///C:/a.rbl",
+    "file:///workspace/./a.rbl",
+    "file:///workspace/a/./b.rbl",
+    "file:///workspace/a/../b.rbl",
+    "file:///workspace/a//b.rbl",
+    "file://remotehost/workspace/a.rbl",
+    "file:workspace/a.rbl",
+    "http://example.com/a.rbl",
+    "file:///workspace/" + bytes.text([0]) + ".rbl",
+    "file:///workspace/CON",
+    "file:///workspace/CON.txt",
+    "file:///workspace/NUL.rbl",
+    "file:///workspace/com1",
+    "file:///workspace/LPT9.txt",
+    "file:///workspace/a.",
+    "file:///workspace/a .rbl",
+    "file:///workspace/a‮b.rbl",
+    "file:///workspace/a.rbl?x=1",
+    "file:///workspace/a.rbl#frag",
+    "file:///workspace/a.rbl?x=1#y",
+    "file:///workspace/%00.rbl",
+    "file:///workspace/%0a.rbl",
+    "file:///workspace/%0A.rbl",
+    "file:///workspace/%0d.rbl",
+    "file:///workspace/%0D.rbl",
+    "file:///workspace/%09.rbl",
+    "file:///workspace/%7f.rbl",
+    "file:///workspace/%7F.rbl",
+    "file:///workspace/a%5cb.rbl",
+    "file:///workspace/a%5Cb.rbl",
+    "file:///workspace/a%20b.rbl"
+  ]
+let idx = 0
+for each u in uris
+  let res = Lsp.handle_json(base.state, openmsg(u))
+  if res.response is not nothing then
+    files.append("/tmp/opencode/bad_uri_result.txt", to_text(idx) + " URI=" + u + " RESP=" + res.response + "\n")
+  end
+  set idx to idx + 1
+end
+files.append("/tmp/opencode/bad_uri_result.txt", "DONE total=" + to_text(idx) + "\n")

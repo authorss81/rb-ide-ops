@@ -1,0 +1,8 @@
+import rb_lsp as Lsp
+import rb_lsp_test as T
+let s = T.t_init_state()
+let o = Lsp.handle_json(s, T.t_open_msg("file:///workspace/a.rbl", "redblue", 1, "x"))
+expect Lsp.lookup_document(o.state, "file:///workspace/a.rbl").text to be "x"
+let st = Lsp.snapshot_cache_stats()
+expect st.ok to be yes
+say "SNAP PROBE OK " + to_text(st.total_bytes)

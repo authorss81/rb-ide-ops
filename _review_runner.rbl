@@ -1,0 +1,3 @@
+import rb_lsp_test as T
+let ok = T.run_lsp_review_regression_tests()
+say "review_ok=" + to_text(ok)

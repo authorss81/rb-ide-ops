@@ -1,0 +1,18 @@
+to main()
+  try say "sort: " + to_text(list.sort([3,1,2])) catch e say "sort no: " + to_text(e) end
+  try say "reverse: " + to_text(list.reverse([1,2])) catch e say "reverse no: " + to_text(e) end
+  try say "take: " + to_text(list.take([1,2,3], 2)) catch e say "take no: " + to_text(e) end
+  try say "join: " + to_text(list.join([[1],[2]])) catch e say "join no: " + to_text(e) end
+  try say "concat: " + to_text(list.concat([1],[2])) catch e say "concat no: " + to_text(e) end
+  try say "append: " + to_text(list.append([1],2)) catch e say "append no: " + to_text(e) end
+  try say "slice: " + to_text(list.slice([1,2,3],0,1)) catch e say "slice no: " + to_text(e) end
+  try say "insert: " + to_text(list.insert([1,3],1,2)) catch e say "insert no: " + to_text(e) end
+  try say "remove: " + to_text(list.remove([1,2],0)) catch e say "remove no: " + to_text(e) end
+  try say "sum: " + to_text(list.sum([1,2])) catch e say "sum no: " + to_text(e) end
+  try say "contains: " + to_text(list.contains([1],1)) catch e say "contains no: " + to_text(e) end
+  try say "index_of: " + to_text(list.index_of([1],1)) catch e say "index_of no: " + to_text(e) end
+  try say "map: " + to_text(list.map([1,2], 0)) catch e say "map no: " + to_text(e) end
+  try say "length: " + to_text(list.length([1,2])) catch e say "length no: " + to_text(e) end
+  try say "range: " + to_text(list.range(3)) catch e say "range no: " + to_text(e) end
+end
+main()

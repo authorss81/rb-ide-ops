@@ -1,0 +1,23 @@
+to add2(x)
+  give x + 2
+end
+to main()
+  let b = [1, 2]
+  let k = "a"
+  try
+    say {a: 9}[k]
+  catch e
+    say "no r[k]"
+  end
+  let f = add2
+  try
+    say "f(3)=" + to_text(f(3))
+  catch e
+    say "f(3) err " + to_text(e)
+  end
+  let d = collections.deque([])
+  say "deque=" + to_text(d)
+  let d2 = collections.push_right(d, 42)
+  say "deque2=" + to_text(d2)
+end
+main()

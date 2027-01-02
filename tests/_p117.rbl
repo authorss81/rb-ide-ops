@@ -1,0 +1,34 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: non-adjacent duplicate ids and duplicate spans are rejected"
+    import TreeSitterRedblue
+    set dup_separated to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(10, "root", yes, 0, 8),
+        TreeSitterRedblue.node(2, "point", yes, 0, 0),
+        TreeSitterRedblue.node(10, "dup", yes, 2, 6)
+    ])
+    expect TreeSitterRedblue.tree_valid(dup_separated) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), dup_separated) to be no
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), dup_separated)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+    set dup_span_separated to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 8),
+        TreeSitterRedblue.node(1, "point", yes, 0, 0),
+        TreeSitterRedblue.node(2, "b", yes, 3, 6),
+        TreeSitterRedblue.node(3, "mid", yes, 3, 3),
+        TreeSitterRedblue.node(4, "dup", yes, 3, 6)
+    ])
+    expect TreeSitterRedblue.tree_valid(dup_span_separated) to be no
+    set equal_span_nested to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "b", yes, 3, 6),
+        TreeSitterRedblue.node(1, "child", yes, 3, 6)
+    ])
+    expect TreeSitterRedblue.tree_valid(equal_span_nested) to be yes
+end
+

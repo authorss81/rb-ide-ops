@@ -1,0 +1,47 @@
+to callee_let()
+  let x_let = 111
+  let x_set = 222
+  let x_param = 333
+  let x_for = 444
+  let x_top = 555
+  give 1
+end
+
+to callee_set_local()
+  let x_set = 999
+  set x_set to 888
+  give 1
+end
+
+to callee_set_undecl()
+  set x_set_undecl to 777
+  give 1
+end
+
+to callee_for()
+  for each x_for in [1, 2]
+    let dummy_for = x_for
+  end
+  give 1
+end
+
+to mid_caller(x_param)
+  let x_let = 10
+  let x_set = 20
+  let x_for = 40
+  let x_set_undecl = 60
+  let r = callee_let()
+  say "mid after callee_let: x_let=" + to_text(x_let) + " x_set=" + to_text(x_set) + " x_param=" + to_text(x_param) + " x_for=" + to_text(x_for) + " x_top=" + to_text(x_top)
+  let r2 = callee_set_local()
+  say "mid after callee_set_local: x_set=" + to_text(x_set)
+  let r3 = callee_set_undecl()
+  say "mid after callee_set_undecl: x_set_undecl=" + to_text(x_set_undecl)
+  let r4 = callee_for()
+  say "mid after callee_for: x_for=" + to_text(x_for)
+  give x_top
+end
+
+let x_top = 1
+say "top before: " + to_text(x_top)
+let res = mid_caller(30)
+say "top after mid: x_top=" + to_text(x_top)

@@ -1,0 +1,36 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: shadow-proof rejection works under lenient caller namespaces"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    // Caller bindings that would fail open if module rejection trusted
+    // unqualified reject() or dynamic JSON/list/text/bytes/math namespaces.
+    set reject to to (msg) give back "ignored" end
+    set json to {parse: to (x) give back {} end, stringify: to (x) give back "{}" end}
+    set list to "caller_list"
+    set text to "caller_text"
+    set bytes to "caller_bytes"
+    set math to "caller_math"
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.matches({tag: "bogus"}, n)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+    set caught_q to no
+    try
+        set ignored_q to TreeSitterRedblue.query({tag: "bogus"}, TreeSitterRedblue.tree([n], "call"))
+    catch error
+        set caught_q to yes
+    end
+    expect caught_q to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "call"}) to be yes
+    expect reject("x") to be "ignored"
+    // Bind the caller-local record member before calling it: dotted call
+    // syntax resolves runtime namespaces directly on this host.
+    set local_json_parse to json.parse
+    expect local_json_parse("{") to be {}
+end
+

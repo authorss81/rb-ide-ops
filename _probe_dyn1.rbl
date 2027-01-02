@@ -1,0 +1,16 @@
+module dm1
+to t()
+  try
+    give to_text(type_of([1]))
+  catch e
+    give "err"
+  end
+end
+export t
+end
+import dm1 as DM1
+let type_of = "TOP_LET_SPOOF"
+to main()
+  say DM1.t()
+end
+main()

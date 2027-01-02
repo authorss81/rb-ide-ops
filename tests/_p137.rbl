@@ -1,0 +1,30 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: JSON parse fixture nodes validate and query with UTF-8 boundaries"
+    import TreeSitterRedblue
+    set raw_fixture to files.read("tests/fixtures/tree-sitter-redblue/sample_parse.json")
+    set fixture to json.parse(raw_fixture)
+    set parsed_tree to TreeSitterRedblue.tree(fixture.nodes, fixture.source)
+    expect TreeSitterRedblue.tree_valid(parsed_tree) to be yes
+    expect length(parsed_tree.nodes) to be 10
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.named_pattern("identifier"), parsed_tree) to be [3, 9]
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.named_pattern("string"), parsed_tree) to be [5]
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.anonymous_pattern("say"), parsed_tree) to be [8]
+    expect length(TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), parsed_tree)) to be 10
+    expect TreeSitterRedblue.tree_valid(parsed_tree) to be yes
+    set fixture_bytes to TreeSitterRedblue.validate_source(fixture.source).bytes
+    expect TreeSitterRedblue.byte_boundary_ok(17, fixture_bytes) to be no
+    for each fixture_node in parsed_tree.nodes
+        expect TreeSitterRedblue.span_valid(fixture_node) to be yes
+        expect TreeSitterRedblue.byte_boundary_ok(fixture_node.start_byte, fixture_bytes) to be yes
+        expect TreeSitterRedblue.byte_boundary_ok(fixture_node.end_byte, fixture_bytes) to be yes
+    end
+    // Mutating the parsed JSON records after construction cannot affect the tree.
+    set first_fixture_node to fixture.nodes[0]
+    set first_fixture_node.id to 999
+    set first_fixture_node.kind to "mutated"
+    expect parsed_tree.nodes[0].id to be 0
+    expect parsed_tree.nodes[0].kind to be "source_file"
+end
+

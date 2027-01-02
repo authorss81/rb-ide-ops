@@ -1,0 +1,32 @@
+to main()
+  let a = [1, 2]
+  try
+    push(a, 3)
+    say "push: " + to_text(a)
+  catch e
+    say "push err"
+  end
+  try
+    say concat([1,2], [3,4])
+  catch e
+    say "no concat"
+  end
+  try
+    say list.concat([1,2], [3,4])
+  catch e
+    say "no list.concat"
+  end
+  try
+    say list.append([1,2], 3)
+  catch e
+    say "no list.append"
+  end
+  try
+    let c = [1, 2]
+    append("c", [3, 4])
+    say "append list item: " + to_text(c)
+  catch e
+    say "append err"
+  end
+end
+main()

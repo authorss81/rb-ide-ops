@@ -1,0 +1,30 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: depth-less equal-span duplicate chains are rejected"
+    import TreeSitterRedblue
+    set depthless_chain to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 5),
+        TreeSitterRedblue.node(1, "b", yes, 0, 5),
+        TreeSitterRedblue.node(2, "c", yes, 0, 5)
+    ])
+    expect TreeSitterRedblue.tree_valid(depthless_chain) to be no
+    set distinct_depth_chain to TreeSitterRedblue.tree([
+        {id: 0, kind: "a", named: yes, start_byte: 0, end_byte: 5, depth: 0},
+        {id: 1, kind: "b", named: yes, start_byte: 0, end_byte: 5, depth: 1},
+        {id: 2, kind: "c", named: yes, start_byte: 0, end_byte: 5, depth: 2}
+    ])
+    expect TreeSitterRedblue.tree_valid(distinct_depth_chain) to be no
+    set pair_depthless to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "parent", yes, 0, 5),
+        TreeSitterRedblue.node(1, "child", yes, 0, 5)
+    ])
+    expect TreeSitterRedblue.tree_valid(pair_depthless) to be yes
+    set zero_chain to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "MISSING", no, 2, 2),
+        TreeSitterRedblue.node(1, "MISSING", no, 2, 2),
+        TreeSitterRedblue.node(2, "MISSING", no, 2, 2)
+    ])
+    expect TreeSitterRedblue.tree_valid(zero_chain) to be yes
+end
+

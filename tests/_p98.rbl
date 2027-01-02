@@ -1,0 +1,23 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: oversized trees are rejected before unbounded validation"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < 10001
+        append("ns", TreeSitterRedblue.node(i, "x", yes, i, i + 1))
+        set i to i + 1
+    end
+    set huge_tree to TreeSitterRedblue.tree(ns)
+    expect TreeSitterRedblue.tree_valid(huge_tree) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), huge_tree) to be no
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.query(TreeSitterRedblue.any_pattern(), huge_tree)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+end
+

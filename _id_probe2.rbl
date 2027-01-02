@@ -1,0 +1,8 @@
+import rb_lsp as Lsp
+let forged = {initialized: yes, shutdown: no, exited: no, documents: "bad", total_bytes: 0, total_uri_bytes: 0, boundary_validated: yes, validation_generation: 0, validation_token: "x", validation_docs_digest: "x", position_encoding: "utf-16", client_ready: yes, session_id: "forged"}
+let r1 = Lsp.handle_json(forged, "{\"jsonrpc\":\"2.0\",\"id\":\"req-abc\",\"method\":\"shutdown\"}")
+say r1.response
+let r2 = Lsp.handle_json(forged, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"shutdown\"}")
+say r2.response
+let r3 = Lsp.handle_json(forged, "{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}")
+say to_text(r3.response)

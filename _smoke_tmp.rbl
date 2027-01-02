@@ -1,0 +1,26 @@
+import rb_lsp as Lsp
+to rep(ch, n)
+  let out = ""
+  let block = ch
+  let k = n
+  while k > 0
+    if (k - math.floor(k / 2) * 2) is 1 then
+      set out to out + block
+    end
+    set k to math.floor(k / 2)
+    if k > 0 then
+      set block to block + block
+    end
+  end
+  give out
+end
+let init = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+let st = init.state
+set st to Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").state
+let long = rep("a", 100000)
+let src = "to " + long + "()\n  give 1\nend\n"
+let esc = text.replace(src, "\n", "\\n")
+let op = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/big.rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"" + esc + "\"}}}")
+set st to op.state
+let r = Lsp.handle_json(st, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/big.rbl\"}}}")
+say "resp-bytes=" + to_text(length of bytes.from_text(r.response))

@@ -1,0 +1,20 @@
+import rb_lsp as Lsp
+to t_open_msg(uri, lang, ver, text_body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":" + "\"" + uri + "\"" + ",\"languageId\":" + "\"" + lang + "\"" + ",\"version\":" + to_text(ver) + ",\"text\":" + "\"" + text_body + "\"" + "}}}"
+end
+to t_as_request(msg, id)
+  let tar_prefix = "{\"jsonrpc\":\"2.0\","
+  let tar_rest = text.slice(msg, length of tar_prefix, (length of msg) - (length of tar_prefix))
+  give tar_prefix + "\"id\":" + to_text(id) + "," + tar_rest
+end
+let init = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}").state
+let t_uri = "file:///a.rbl"
+say "start"
+let t_open = Lsp.handle_json(init, t_open_msg(t_uri, "redblue", 2, "let a = 1"))
+say "open"
+let t_open_req = Lsp.handle_json(t_open.state, t_as_request(t_open_msg("file:///b.rbl", "redblue", 1, "b"), 19))
+say "req"
+let t_open_stale = Lsp.handle_json(t_open.state, t_open_msg(t_uri, "redblue", 1, "stale"))
+say "stale"
+let t_open_newer = Lsp.handle_json(t_open.state, t_open_msg(t_uri, "redblue", 3, "let a = 3"))
+say "newer"

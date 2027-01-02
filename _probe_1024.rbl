@@ -1,0 +1,28 @@
+import rb_lsp as Lsp
+to t_esc(s)
+  let t_e_out = s
+  set t_e_out to text.replace(t_e_out, "\\", "\\\\")
+  set t_e_out to text.replace(t_e_out, "\"", "\\\"")
+  set t_e_out to text.replace(t_e_out, "\n", "\\n")
+  set t_e_out to text.replace(t_e_out, "\r", "\\r")
+  set t_e_out to text.replace(t_e_out, "\t", "\\t")
+  give t_e_out
+end
+to run()
+  let s = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}").state
+  set s to Lsp.handle_json(s, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").state
+  let i = 0
+  while i < 1025
+    let body = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/d" + to_text(i) + ".rbl\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}"
+    let r = Lsp.handle_json(s, body)
+    if length of r.state.documents > 1024 then
+      console_error("OVERFLOW at " + to_text(i))
+      give no
+    end
+    set s to r.state
+    set i to i + 1
+  end
+  console_error("DONE 1025")
+  give yes
+end
+run()

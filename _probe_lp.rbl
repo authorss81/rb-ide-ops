@@ -1,0 +1,28 @@
+to main()
+  let a = [1, 2]
+  let b = list.push(a, 3)
+  say "a=" + to_text(a) + " b=" + to_text(b)
+  let c = []
+  let i = 0
+  let t0 = time.now()
+  while i < 50000
+    set c to list.push(c, i)
+    set i to i + 1
+  end
+  let t1 = time.now()
+  say "len c=" + to_text(list.length(c)) + " ms=" + to_text((t1.seconds - t0.seconds)*1000 + math.floor((t1.nanoseconds - t0.nanoseconds)/1000000))
+  // Also test ignoring return of list.push
+  let d = [1]
+  let ign = list.push(d, 2)
+  say "d after ign list.push=" + to_text(d) + " ign=" + to_text(ign)
+  // decimal tests
+  for each s in ["1e309", "5e-324", "9007199254740993", "-0", "1.0", "1e0", "1e-999999999999", "1e999999999999"] 
+    try
+      let dc = decimal.from_text(s)
+      say "dec " + s + " => " + decimal.to_text(dc) + " to_num=" + to_text(decimal.to_number(dc))
+    catch e
+      say "dec " + s + " THREW " + to_text(e)
+    end
+  end
+end
+main()

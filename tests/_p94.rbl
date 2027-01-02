@@ -1,0 +1,22 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: retrieved node records remain value-isolated from stored trees"
+    import TreeSitterRedblue
+    set src to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(1, "a", yes, 0, 1),
+        TreeSitterRedblue.node(2, "b", yes, 2, 3)
+    ], text.pad("", 3, "a"))
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+    set stored to src.nodes[1]
+    set stored.id to 1
+    expect src.nodes[1].id to be 2
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+    expect TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), src) to be [1, 2]
+    set dup to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(1, "a", yes, 0, 1),
+        TreeSitterRedblue.node(1, "b", yes, 2, 3)
+    ])
+    expect TreeSitterRedblue.tree_valid(dup) to be no
+end
+

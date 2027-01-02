@@ -1,0 +1,16 @@
+import rb_lsp as Lsp
+for each n in [16382, 16383, 16384, 16385]
+  let s = "["
+  let i = 0
+  while i < n
+    if i > 0 then
+      set s to s + ","
+    end
+    set s to s + "0"
+    set i to i + 1
+  end
+  set s to s + "]"
+  console_error("start " + to_text(n))
+  let t0 = Lsp.json_parse(s)
+  console_error("done " + to_text(n) + " ok=" + to_text(t0 is not nothing))
+end

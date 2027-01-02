@@ -1,0 +1,6 @@
+import rb_lsp as Lsp
+let t_ascii_frame = "Content-Length: 2\r\n\r\n{}"
+let t_trail_dec = Lsp.decode_frames(t_ascii_frame + "junk")
+say t_trail_dec.status
+say t_trail_dec.consumed
+say length of t_trail_dec.frames

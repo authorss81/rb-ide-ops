@@ -1,0 +1,17 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: shadowed keys builtin cannot break schema checks"
+    import TreeSitterRedblue
+    set keys to to (x) give back ["nodes", "id", "kind", "named", "start_byte", "end_byte", "tag"] end
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    // Schema validation is lexical and never calls the caller-visible `keys`;
+    // valid records still pass and fake/extra schema fields still fail closed.
+    expect TreeSitterRedblue.node_valid(n) to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [n]}) to be yes
+    expect TreeSitterRedblue.pattern_valid(TreeSitterRedblue.any_pattern()) to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [n], bogus: yes}) to be no
+    expect TreeSitterRedblue.node_valid({id: 0, kind: "call", named: yes, start_byte: 0, end_byte: 4, bogus: yes}) to be no
+    expect keys({a: 1}) to be ["nodes", "id", "kind", "named", "start_byte", "end_byte", "tag"]
+end
+

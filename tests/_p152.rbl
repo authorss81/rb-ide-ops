@@ -1,0 +1,27 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: explicit nothing metadata and unknown fields reject directly"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_bytes: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_text: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_length: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "a", source_bytes: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "a", source_text: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_bytes: [97], source_length: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], document: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], bogus: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "a", bogus: nothing}) to be no
+    // Ordinary alternate top-level key declaration order remains accepted.
+    expect TreeSitterRedblue.tree_valid({source: "a", nodes: [n]}) to be yes
+    expect TreeSitterRedblue.tree_valid({source_length: 1, source_text: "a", source_bytes: [97], source: "a", nodes: [n]}) to be yes
+    // Unknown fields on node records are rejected (exact node schema),
+    // including nested fields named like top-level metadata.
+    set extra_node to {id: 0, kind: "x", named: yes, start_byte: 0, end_byte: 1, source: "nested"}
+    expect TreeSitterRedblue.node_valid(extra_node) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [extra_node], source: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [extra_node]}) to be no
+end
+

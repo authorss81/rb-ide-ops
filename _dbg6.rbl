@@ -1,0 +1,5 @@
+import rb_lsp as Lsp
+let r = Lsp.decode_frames_bounded("bad", 4)
+say r.status
+say r.consumed
+say length of r.frames

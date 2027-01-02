@@ -1,0 +1,28 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: structural invariants accept adjacent and reject crossing spans"
+    import TreeSitterRedblue
+    set adjacent to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 2),
+        TreeSitterRedblue.node(1, "b", yes, 2, 4),
+        TreeSitterRedblue.node(2, "c", yes, 4, 4)
+    ])
+    expect TreeSitterRedblue.tree_valid(adjacent) to be yes
+    set crossing to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 3),
+        TreeSitterRedblue.node(1, "b", yes, 2, 5)
+    ])
+    expect TreeSitterRedblue.tree_valid(crossing) to be no
+    set same_start_outer_after_inner to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "inner", yes, 0, 2),
+        TreeSitterRedblue.node(1, "outer", yes, 0, 5)
+    ])
+    expect TreeSitterRedblue.tree_valid(same_start_outer_after_inner) to be no
+    set overlapping_contains to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "outer", yes, 0, 5),
+        TreeSitterRedblue.node(1, "inner", yes, 1, 4)
+    ])
+    expect TreeSitterRedblue.tree_valid(overlapping_contains) to be yes
+end
+

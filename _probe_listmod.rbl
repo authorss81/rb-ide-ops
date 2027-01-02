@@ -1,0 +1,30 @@
+to main()
+  try
+    say list
+  catch e
+    say e
+  end
+  for each name in ["map", "filter", "reduce", "sort", "take", "skip", "slice", "join", "concat", "push", "pop", "keys"] 
+    // skip
+  end
+  try
+    say list.map([1,2], list.length)
+  catch e
+    say "list.map err " + e
+  end
+  try
+    let a = [1,2,3]
+    set a[3] to 4
+    say "set a[3]: " + to_text(a)
+  catch e
+    say "set a[3] err: " + to_text(e)
+  end
+  try
+    let r = {}
+    set r["k"] to 5
+    say "set r[k]: " + to_text(r)
+  catch e
+    say "set r[k] err: " + to_text(e)
+  end
+end
+main()

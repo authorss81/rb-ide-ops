@@ -1,0 +1,2 @@
+import rb_lsp_test_inst as T
+expect T.run_lsp_tests() to be yes

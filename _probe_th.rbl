@@ -1,0 +1,3 @@
+import rb_lsp_theorems as Theorems
+expect Theorems.verify_lean_theorems() to be yes
+say "THEOREMS OK"

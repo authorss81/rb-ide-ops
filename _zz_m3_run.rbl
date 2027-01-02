@@ -1,0 +1,4 @@
+import _zz_m3 as M
+say "pub_fn=" + to_text(M.pub_fn(1))
+say "pub_caller=" + to_text(M.pub_caller())
+let n = 777

@@ -1,0 +1,27 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: depth-3 composed pattern runs on max-size tree"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < TreeSitterRedblue.tree_node_limit()
+        append("ns", TreeSitterRedblue.node(i, "leaf", yes, i * 2, i * 2 + 1))
+        set i to i + 1
+    end
+    set max_source to "a"
+    while length(max_source) < 20000
+        set max_source to max_source + max_source
+    end
+    set max_tree to TreeSitterRedblue.tree(ns, max_source)
+    expect TreeSitterRedblue.tree_valid(max_tree) to be yes
+    // Depth-3 composed pattern: both(either(both(named,any), named), any).
+    set left_a to TreeSitterRedblue.both_pattern(TreeSitterRedblue.named_pattern("leaf"), TreeSitterRedblue.any_pattern())
+    set left_b to TreeSitterRedblue.named_pattern("leaf")
+    set depth3 to TreeSitterRedblue.both_pattern(TreeSitterRedblue.either_pattern(left_a, left_b), TreeSitterRedblue.any_pattern())
+    expect TreeSitterRedblue.pattern_valid(depth3) to be yes
+    expect length(TreeSitterRedblue.query(depth3, max_tree)) to be TreeSitterRedblue.tree_node_limit()
+    expect length(TreeSitterRedblue.captures(depth3, max_tree)) to be TreeSitterRedblue.tree_node_limit()
+    expect TreeSitterRedblue.all_spans_valid(depth3, max_tree) to be yes
+end
+

@@ -1,0 +1,20 @@
+to tryf(label, f)
+  try
+    say label + " => " + to_text(f)
+  catch e
+    say label + " THREW: " + to_text(e)
+  end
+end
+to main()
+  tryf("list.push", list.push([1], 2))
+  tryf("list.append", list.append([1], 2))
+  tryf("list.concat", list.concat([1], [2]))
+  tryf("list.insert", list.insert([1], 0, 9))
+  tryf("list.set", list.set([1], 0, 9))
+  tryf("list.put", list.put([1], 0, 9))
+  tryf("list.add", list.add([1], 2))
+  tryf("list.extend", list.extend([1], [2]))
+  tryf("push", push([1], 2))
+  tryf("append_q", list["append"])
+end
+main()

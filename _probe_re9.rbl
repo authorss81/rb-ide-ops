@@ -1,0 +1,23 @@
+to main()
+  let pat = "\\A((?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*)(\"|\\z)"
+  let big = "m"
+  let i = 0
+  while i < 20
+    set big to big + big
+    set i to i + 1
+  end
+  for each n in [65536, 262144, 524288, 1048576, 1048577, 1500000, 2000000]
+    let s = text.slice(big, 0, n)
+    let t0 = time.now()
+    let m = nothing
+    try
+      set m to regex.match(s + "\\u0041\"x", pat)
+    catch e
+      say "n=" + to_text(n) + " threw " + e
+    end
+    let t1 = time.now()
+    let ns = (t1.seconds - t0.seconds)*1000000000 + (t1.nanoseconds - t0.nanoseconds)
+    say "n=" + to_text(n) + " m_is_none=" + to_text(m is nothing) + " ns=" + to_text(ns)
+  end
+end
+main()

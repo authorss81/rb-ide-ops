@@ -1,0 +1,24 @@
+to main()
+  let b = [1, 2, 3, 4, 5]
+  try
+    say bytes.slice(b, 1, 2)
+  catch e
+    say "no bytes.slice"
+  end
+  try
+    say list.slice(b, 1, 2)
+  catch e
+    say "no list.slice"
+  end
+  try
+    say slice(b, 1, 2)
+  catch e
+    say "no slice"
+  end
+  try
+    say b[1..3]
+  catch e
+    say "no b[1..3]"
+  end
+end
+main()

@@ -1,0 +1,14 @@
+import rb_lsp as Lsp
+let s = "q"
+let j = 0
+while length of s < 1048576
+  set s to s + s
+end
+set s to text.slice(s, 0, 1048576)
+say "built"
+let k = 0
+while k < 64
+  let v = Lsp.rb_text_utf8_byte_len(s)
+  set k to k + 1
+end
+say "done"

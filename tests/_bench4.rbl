@@ -1,0 +1,12 @@
+import TreeSitterRedblue
+test "bench"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < 500
+        append("ns", TreeSitterRedblue.node(i, "leaf", yes, i * 2, i * 2 + 1))
+        set i to i + 1
+    end
+    set src to TreeSitterRedblue.tree(ns, text.pad("", 1000, "a"))
+    expect length(src.nodes) to be 500
+end

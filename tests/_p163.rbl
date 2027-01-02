@@ -1,0 +1,104 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: Unicode controls bidi format overlong UTF-8 and exact limits"
+    import TreeSitterRedblue
+    // C0/C1/DEL controls, bidi/Trojan-Source format controls and separators.
+    set bad_kinds to [
+        "a" + "\u0000" + "b",
+        "\u0001",
+        "\u001f",
+        "\u007f",
+        "\u0080",
+        "\u009f",
+        "\u061c",
+        "\u202a",
+        "\u202e",
+        "\u2066",
+        "\u2069",
+        "\u200b",
+        "\u200d",
+        "\u2028",
+        "\u2029",
+        "\ufeff",
+        "\ufffd"
+    ]
+    for each bk in bad_kinds
+        expect TreeSitterRedblue.kind_valid(bk) to be no
+    end
+    expect TreeSitterRedblue.kind_valid("trojan\u202esource") to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "a\u202eb", yes, 0, 1)) to be no
+    // Overlong UTF-8, surrogates, >U+10FFFF, 5-byte and truncated forms.
+    set bad_utf8_forms to [
+        [192, 128],
+        [193, 191],
+        [224, 128, 128],
+        [224, 159, 191],
+        [237, 160, 128],
+        [237, 191, 191],
+        [240, 128, 128, 128],
+        [240, 143, 191, 191],
+        [244, 144, 128, 128],
+        [248, 136, 128, 128, 128],
+        [194],
+        [224, 160],
+        [240, 144, 128]
+    ]
+    for each bad_bytes in bad_utf8_forms
+        expect TreeSitterRedblue.utf8_valid_bytes(bad_bytes) to be no
+        expect TreeSitterRedblue.validate_source(bad_bytes).ok to be no
+    end
+    // Exact kind scalar-length boundary (256 accepted, 257 rejected).
+    set kind_256 to ""
+    set i to 0
+    while i < 256
+        set kind_256 to kind_256 + "a"
+        set i to i + 1
+    end
+    expect TreeSitterRedblue.kind_valid(kind_256) to be yes
+    expect TreeSitterRedblue.kind_valid(kind_256 + "a") to be no
+    // Query work-budget exhaustion rejects catchably and is non-vacuously
+    // reported by all_spans_valid.
+    set level to []
+    set j to 0
+    while j < 256
+        append("level", TreeSitterRedblue.any_pattern())
+        set j to j + 1
+    end
+    while length(level) > 1
+        set next_level to []
+        set k to 0
+        while k < length(level)
+            append("next_level", TreeSitterRedblue.both_pattern(level[k], level[k + 1]))
+            set k to k + 2
+        end
+        set level to next_level
+    end
+    set wide_both to level[0]
+    expect TreeSitterRedblue.pattern_valid(wide_both) to be yes
+    set budget_nodes to []
+    set m to 0
+    while m < 20
+        append("budget_nodes", TreeSitterRedblue.node(m, "a", yes, m, m + 1))
+        set m to m + 1
+    end
+    set budget_tree to TreeSitterRedblue.tree(budget_nodes, text.pad("", 20, "a"))
+    expect TreeSitterRedblue.tree_valid(budget_tree) to be yes
+    set caught_budget to no
+    try
+        set ignored_budget to TreeSitterRedblue.query(wide_both, budget_tree)
+    catch error
+        set caught_budget to yes
+    end
+    expect caught_budget to be yes
+    set caught_budget_c to no
+    try
+        set ignored_budget_c to TreeSitterRedblue.captures(wide_both, budget_tree)
+    catch error
+        set caught_budget_c to yes
+    end
+    expect caught_budget_c to be yes
+    expect TreeSitterRedblue.all_spans_valid(wide_both, budget_tree) to be no
+end
+
+

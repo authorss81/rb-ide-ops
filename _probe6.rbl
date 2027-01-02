@@ -1,0 +1,11 @@
+import rb_lsp as Lsp
+let init = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}").state
+let openv = Lsp.handle_json(init, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a.rbl\",\"languageId\":\"redblue\",\"version\":2,\"text\":\"let a = 1\"}}}").state
+say "A"
+say Lsp.rb_state_boundary_info(openv)
+say "B"
+say Lsp.rb_state_boundary_info(openv)
+say "C"
+let newer = Lsp.handle_json(openv, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a.rbl\",\"languageId\":\"redblue\",\"version\":3,\"text\":\"let a = 3\"}}}")
+say "D"
+say newer.state.total_bytes

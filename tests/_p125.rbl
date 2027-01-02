@@ -1,0 +1,23 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: bounded source cap and container copy limits reject oversized input"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    set limit_node to TreeSitterRedblue.node(0, "x", yes, 0, TreeSitterRedblue.source_byte_limit())
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([limit_node], TreeSitterRedblue.source_byte_limit())) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], TreeSitterRedblue.source_byte_limit())) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], TreeSitterRedblue.source_byte_limit() + 1)) to be no
+    expect TreeSitterRedblue.validate_source(TreeSitterRedblue.source_byte_limit()).ok to be yes
+    expect TreeSitterRedblue.validate_source(0 - 1).ok to be no
+    // Oversized node container is rejected at construction rather than copied.
+    set oversized_nodes to []
+    set i to 0
+    while i < TreeSitterRedblue.tree_node_limit() + 1
+        append("oversized_nodes", TreeSitterRedblue.node(i, "x", yes, i, i + 1))
+        set i to i + 1
+    end
+    set huge_tree to TreeSitterRedblue.tree(oversized_nodes)
+    expect TreeSitterRedblue.tree_valid(huge_tree) to be no
+end
+

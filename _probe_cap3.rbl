@@ -1,0 +1,31 @@
+module capm3
+let mod_type_of = type_of
+let mod_append = append
+to h(x)
+  give x
+end
+let mod_h = h
+to t1()
+  let lt = mod_type_of
+  give lt([1])
+end
+to t2()
+  let lh = mod_h
+  give lh(7)
+end
+export t1, t2
+end
+import capm3 as CAPM3
+to main()
+  try
+    say "t1=" + CAPM3.t1()
+  catch e
+    say "t1 threw"
+  end
+  try
+    say "t2=" + to_text(CAPM3.t2())
+  catch e
+    say "t2 threw"
+  end
+end
+main()

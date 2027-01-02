@@ -1,0 +1,9 @@
+import rb_lsp as Lsp
+to test_clob()
+  let n = 16383
+  let s = "[0]"
+  say "before: " + to_text(n)
+  let t0 = Lsp.json_parse(s)
+  say "after: " + to_text(n)
+end
+test_clob()

@@ -1,0 +1,26 @@
+module capm2
+let mod_type_of = type_of
+let mod_num = 42
+to t0()
+  give {a: mod_num, b: mod_type_of}
+end
+to t1()
+  let lt = type_of
+  give lt([1])
+end
+to t2()
+  let lt = mod_type_of
+  give lt
+end
+export t0, t1, t2
+end
+import capm2 as CAPM2
+to type_of(v)
+  give "SPOOF_TYPE"
+end
+to main()
+  say CAPM2.t0()
+  say CAPM2.t1()
+  say CAPM2.t2()
+end
+main()

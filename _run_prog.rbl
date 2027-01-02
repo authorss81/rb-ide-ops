@@ -1,0 +1,3 @@
+import rb_lsp_test_prog as Tests
+expect Tests.run_lsp_tests() to be yes
+say "ALL_LSP_TESTS_PASSED"

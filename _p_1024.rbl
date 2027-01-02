@@ -1,0 +1,15 @@
+import rb_lsp as Lsp
+to init()
+  let a = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":1,\"rootUri\":null,\"capabilities\":{}}}")
+  give Lsp.handle_json(a.state, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").state
+end
+let st = init()
+let i = 0
+while i < 50
+  let u = "file:///workspace/d" + to_text(i) + ".rbl"
+  let msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\""+u+"\",\"languageId\":\"redblue\",\"version\":1,\"text\":\"x\"}}}"
+  let r = Lsp.handle_json(st, msg)
+  set st to r.state
+  set i to i + 1
+end
+say to_text(length of st.documents)

@@ -1,0 +1,12 @@
+module _zz_m1
+to inner(x)
+  let p_json_parse_n = 64
+  give x
+end
+to outer(x)
+  let n = 16383
+  let y = inner(x)
+  give n
+end
+export outer
+end

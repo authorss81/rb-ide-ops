@@ -1,0 +1,10 @@
+to main()
+  try say "record.keys: " + to_text(record.keys({a: 1, b: 2})) catch e say "record.keys no: " + to_text(e) end
+  try say "record.values: " + to_text(record.values({a: 1, b: 2})) catch e say "record.values no: " + to_text(e) end
+  try say "record.put: " + to_text(record.put({}, "x", 1)) catch e say "record.put no: " + to_text(e) end
+  try say "record.merge: " + to_text(record.merge({a: 1}, {b: 2})) catch e say "record.merge no: " + to_text(e) end
+  try say "record.get: " + to_text(record.get({a: 1}, "a")) catch e say "record.get no: " + to_text(e) end
+  try say "keys: " + to_text(keys({a: 1, b: 2})) catch e say "keys no: " + to_text(e) end
+  try say "values: " + to_text(values({a: 1, b: 2})) catch e say "values no: " + to_text(e) end
+end
+main()

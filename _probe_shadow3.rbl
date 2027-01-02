@@ -1,0 +1,20 @@
+module si2
+to run_checks()
+  let a = type_of([1])
+  let b = math.floor(1.5)
+  let c = list.length([1, 2])
+  give {a: a, b: b, c: c}
+end
+export run_checks
+end
+import si2 as SI2
+to type_of(v)
+  give "SPOOFED_TYPE"
+end
+to floor(x)
+  give 999
+end
+to main()
+  say SI2.run_checks()
+end
+main()

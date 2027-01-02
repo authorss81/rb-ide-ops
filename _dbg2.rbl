@@ -1,0 +1,6 @@
+import rb_lsp as Lsp
+let t_ascii_frame = "Content-Length: 2\r\n\r\n{}"
+let t_part_hdr = Lsp.decode_frame_status("Content-Len")
+say t_part_hdr.status
+let t_part_body = Lsp.decode_frame_status("Content-Length: 5\r\n\r\nab")
+say t_part_body.status

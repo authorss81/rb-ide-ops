@@ -1,0 +1,32 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: canonical numeric duplicate ids and spans reject equivalent spellings"
+    import TreeSitterRedblue
+    set zero_equiv to 0 - 0
+    set dup_ids_equiv to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 1),
+        TreeSitterRedblue.node(zero_equiv, "b", yes, 2, 3)
+    ])
+    expect TreeSitterRedblue.tree_valid(dup_ids_equiv) to be no
+    set dup_spans_equiv to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 2),
+        TreeSitterRedblue.node(1, "mid", yes, 0, 0),
+        TreeSitterRedblue.node(2, "b", yes, 0, 2.0)
+    ])
+    expect TreeSitterRedblue.tree_valid(dup_spans_equiv) to be no
+    set distinct_zero_points to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 0),
+        TreeSitterRedblue.node(1, "b", yes, 1, 1)
+    ])
+    expect TreeSitterRedblue.tree_valid(distinct_zero_points) to be yes
+    set dup_zero_point to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 1, 1),
+        TreeSitterRedblue.node(1, "b", yes, 1.0, 1.0),
+        TreeSitterRedblue.node(2, "c", yes, 2, 2)
+    ])
+    // Multiple zero-width MISSING/ERROR recovery nodes may share an offset
+    // while remaining in nondecreasing document order.
+    expect TreeSitterRedblue.tree_valid(dup_zero_point) to be yes
+end
+

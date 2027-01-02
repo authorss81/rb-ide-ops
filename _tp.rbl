@@ -1,0 +1,5 @@
+import TreeSitterRedblue
+test "t"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.pattern_valid(nothing) to be no
+end

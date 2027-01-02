@@ -1,0 +1,3 @@
+import _zz_test_dbg as T
+let r = T.run_lsp_tests()
+say "RESULT:" + to_text(r)
