@@ -1,0 +1,11 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: all_spans_valid is non-vacuous for invalid inputs"
+    import TreeSitterRedblue
+    set bad_tree to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 5, 1)])
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), bad_tree) to be no
+    expect TreeSitterRedblue.all_spans_valid({tag: "bogus"}, TreeSitterRedblue.tree([])) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), nothing) to be no
+end
+

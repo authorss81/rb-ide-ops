@@ -1,0 +1,54 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exact tree node boundary and large-tree query/all_spans path"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < TreeSitterRedblue.tree_node_limit()
+        append("ns", TreeSitterRedblue.node(i, "leaf", yes, i * 2, i * 2 + 1))
+        set i to i + 1
+    end
+    set max_source to "a"
+    while length(max_source) < 20000
+        set max_source to max_source + max_source
+    end
+    set max_tree to TreeSitterRedblue.tree(ns, max_source)
+    expect TreeSitterRedblue.tree_valid(max_tree) to be yes
+    set pair_pattern to TreeSitterRedblue.both_pattern(TreeSitterRedblue.named_pattern("leaf"), TreeSitterRedblue.any_pattern())
+    expect length(TreeSitterRedblue.query(pair_pattern, max_tree)) to be TreeSitterRedblue.tree_node_limit()
+    expect length(TreeSitterRedblue.captures(pair_pattern, max_tree)) to be TreeSitterRedblue.tree_node_limit()
+    expect TreeSitterRedblue.all_spans_valid(pair_pattern, max_tree) to be yes
+    // A wide-but-valid pattern over the max tree must reject in query (work
+    // budget), and all_spans_valid runs query evaluation so it also fails.
+    set level to []
+    set j to 0
+    while j < 256
+        append("level", TreeSitterRedblue.any_pattern())
+        set j to j + 1
+    end
+    while length(level) > 1
+        set next_level to []
+        set k to 0
+        while k < length(level)
+            append("next_level", TreeSitterRedblue.both_pattern(level[k], level[k + 1]))
+            set k to k + 2
+        end
+        set level to next_level
+    end
+    set wide to level[0]
+    expect TreeSitterRedblue.pattern_valid(wide) to be yes
+    set caught_wide to no
+    try
+        set ignored_wide to TreeSitterRedblue.query(wide, max_tree)
+    catch error
+        set caught_wide to yes
+    end
+    expect caught_wide to be yes
+    expect TreeSitterRedblue.all_spans_valid(wide, max_tree) to be no
+    append("ns", TreeSitterRedblue.node(10000, "leaf", yes, 20000, 20001))
+    set over_tree to TreeSitterRedblue.tree(ns)
+    expect TreeSitterRedblue.tree_valid(over_tree) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), over_tree) to be no
+end
+

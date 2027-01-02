@@ -1,0 +1,19 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: medium-sized valid trees preserve ordered capture identity"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < 2000
+        append("ns", TreeSitterRedblue.node(i, "leaf", yes, i * 2, i * 2 + 1))
+        set i to i + 1
+    end
+    set src to TreeSitterRedblue.tree(ns, text.pad("", 4000, "a"))
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+    set ids to TreeSitterRedblue.captures(TreeSitterRedblue.named_pattern("leaf"), src)
+    expect length(ids) to be 2000
+    expect ids at 0 to be 0
+    expect ids at 1999 to be 1999
+end
+

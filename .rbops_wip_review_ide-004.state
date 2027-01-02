@@ -1,0 +1,61 @@
+ROUND=1
+[0m✱ [0mGlob "src/**/*" [90m0 matches[0m
+[0m✱ [0mGlob "tests/**/*" [90m90 matches[0m
+[0m✱ [0mGlob "*" [90m50 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead vscode-client/src/extension.ts 
+[0m→ [0mRead vscode-client/src/logic.ts 
+[0m→ [0mRead vscode-client/package.json 
+[0m→ [0mRead vscode-client/tests/extension.test.mjs 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead vscode-client/src/logic.ts [90m[offset=1393, limit=1200][0m
+[0m→ [0mRead vscode-client/src/extension.ts [90m[offset=1401, limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGrep "\.(skip|todo)\s*\(|TODO|FIXME|not implemented|placeholder|stub" [90min vscode-client · 7 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+Findings (adversarial review, vscode-client src/ + tests/):
+
+- [MAJOR] Valid LSP 3.17 formatting responses are rejected. `logic.ts:1019-1026` and `logic.ts:1189-1204` require edits to be strictly sorted and reject multiple zero-width inserts followed by a single remove/replace at the same start position. LSP explicitly permits “any number of inserts followed by a single remove or replace edit” at the same position and defines order via array order; valid server formatting is silently discarded as malformed. Fix validation/admission to accept LSP-legal same-start insert sequences and non-overlapping unsorted edits (or explicitly sort/apply per spec), and add regression tests around `tests/extension.test.mjs:115-132`.
+
+- [MAJOR] Malformed UTF-16 can be injected via `newText`. `logic.ts:1183-1187` only caps length; it never rejects lone surrogate code units. JSON escapes such as `"\ud800"` survive fatal UTF-8 stream decoding (`logic.ts:1507-1508`) and `JSON.parse`, then reach `vscode.TextEdit`; saving can silently replace/corrupt text with U+FFFD. Existing surrogate checks at `logic.ts:851-856` only guard document boundary splitting, not inserted text. Add well-formed UTF-16 validation for `newText` and tests.
+
+- [MAJOR] Bounds validation contracts disagree. `validateDocumentBounds` returns true when `lineLengths`/`lineTexts` are absent (`logic.ts:880-910`), but `validateLspTextEdits`/`snapshotEditBounds` require both arrays (`logic.ts:1067-1070`). A caller can pass bounds validation and then have every edit set rejected; worse, `validateDocumentBounds({lineCount})` certifies bounds without per-line limits, so it cannot enforce out-of-document positions. Make both validators enforce the same complete bounds schema, or explicitly model a line-count-only mode consistently.
+
+- [MAJOR] Truncated LSP frames are treated as a clean close. `logic.ts:1599-1603` on `end`/`close` calls `dispose()` and `fireClose()` without checking partial `header`, `bodyBytes`, or `expectedBody` state (`logic.ts:1667-1670`). A truncated header/Content-Length body is silently discarded rather than emitting an error, creating a framing/desync and silent-failure edge case. Emit a protocol error/fail-closed path on EOF with incomplete frame state and cover it in transport tests.
+
+- [MAJOR] Server stderr is unbounded. `extension.ts:1625-1635` sets `shell:false`, `windowsHide`, and `detached`, but no stderr/stdout child-stream limit; only the replacement LSP reader is bounded (`extension.ts:1394-1539`). A hostile/crashing server can spam stderr into the extension host/output channel indefinitely, bypassing `MAX_LSP_RESPONSE_BYTES` as a memory/CPU DoS vector. Add bounded stderr handling (or explicit discard/line-cap) and tests.
+
+- [MAJOR] Test coverage misses the above adversarial protocols. `tests/extension.test.mjs:115-132` covers malformed/oversized edits but not legal same-position insert+replace batches, lone-surrogate `newText`, inconsistent `validateDocumentBounds` inputs, truncated frames at EOF, or unbounded stderr. Add negative and positive regression tests for each before claiming completion.
+
+- Note: extensive hardening exists elsewhere (machine-scope config snapshots, process-tree teardown, bounded editor harvesting), but these edge cases prevent production-ready status.
+
+NEEDS_MORE_SLICES: Align edit validation with the LSP 3.17 same-position/order rules, reject ill-formed UTF-16 in inserted text, unify document-bounds validation, fail closed on truncated frames, and bound server stderr with adversarial tests.
+VERDICT: NEEDS_HARDENING
+timestamp=2027-01-02T11:23:19.405Z level=INFO run=291ff4d4 message="Sent HTTP response" http.span=115579 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2027-01-02T11:23:19.413Z level=INFO run=291ff4d4 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2027-01-02T11:23:19.413Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/.git/HEAD type=file http.span=115696 role=server
+timestamp=2027-01-02T11:23:19.417Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2027-01-02T11:23:19.417Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2027-01-02T11:23:19.417Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2027-01-02T11:23:19.417Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/AGENTS.md type=file role=server
+timestamp=2027-01-02T11:23:19.418Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2027-01-02T11:23:19.419Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2027-01-02T11:23:19.419Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2027-01-02T11:23:19.419Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2027-01-02T11:23:19.419Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2027-01-02T11:23:19.428Z level=INFO run=291ff4d4 message="watcher stopped" path=/etc type=entries http.span=115711 role=server
+timestamp=2027-01-02T11:23:19.428Z level=INFO run=291ff4d4 message="watcher stopped" path=/ type=entries http.span=115711 role=server
+timestamp=2027-01-02T11:23:19.428Z level=INFO run=291ff4d4 message="watcher stopped" path=/home type=entries http.span=115711 role=server
+timestamp=2027-01-02T11:23:19.428Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner type=entries http.span=115711 role=server
+timestamp=2027-01-02T11:23:19.429Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work type=entries http.span=115712 role=server
+timestamp=2027-01-02T11:23:19.429Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops type=entries http.span=115712 role=server
+timestamp=2027-01-02T11:23:19.429Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops type=entries http.span=115712 role=server
+timestamp=2027-01-02T11:23:19.429Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo type=entries http.span=115712 role=server
+timestamp=2027-01-02T11:23:19.429Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=115712 role=server
+timestamp=2027-01-02T11:23:19.432Z level=INFO run=291ff4d4 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=115715 role=server

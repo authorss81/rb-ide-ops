@@ -1,0 +1,43 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exact node and pattern schemas reject unknown fields"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set extra_node to {id: 0, kind: "call", named: yes, start_byte: 0, end_byte: 4, extra: {huge: [1, 2, 3]}}
+    expect TreeSitterRedblue.node_valid(extra_node) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [extra_node], source: "call"}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "any", extra: "x"}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "named", kind: "call", extra: "x"}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "both", left: TreeSitterRedblue.any_pattern(), right: TreeSitterRedblue.any_pattern(), extra: "x"}) to be no
+    // Explicit `nothing` values in extra node/pattern fields are still extra
+    // keys and must be rejected on every runtime equality semantics.
+    expect TreeSitterRedblue.node_valid({id: 0, kind: "call", named: yes, start_byte: 0, end_byte: 4, extra: nothing}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "any", extra: nothing}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "named", kind: "call", extra: nothing}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "both", left: TreeSitterRedblue.any_pattern(), right: TreeSitterRedblue.any_pattern(), extra: nothing}) to be no
+    // Deeply nested unknown payloads are rejected by key-name validation
+    // without structural equality traversing them.
+    set deep_payload to {leaf: 1}
+    set depth_i to 0
+    while depth_i < 1500
+        set deep_payload to {child: deep_payload}
+        set depth_i to depth_i + 1
+    end
+    expect TreeSitterRedblue.node_valid({id: 0, kind: "call", named: yes, start_byte: 0, end_byte: 4, extra: deep_payload}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "any", extra: deep_payload}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], document: deep_payload}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], document: nothing}) to be no
+    // Unknown keys shadowing a valid key value still fail closed.
+    expect TreeSitterRedblue.tree_valid({nodes: [n], extra: nothing}) to be no
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.matches({tag: "named", kind: "call", extra: "x"}, n)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+    // Total metadata rejection for reordered fields with invalid bytes.
+    expect TreeSitterRedblue.tree_valid({source: [195, 40], nodes: [n]}) to be no
+end
+

@@ -1,0 +1,73 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: adversarial oversized text lists and unknown record fields fail closed"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    set limit to TreeSitterRedblue.source_byte_limit()
+    // Oversized text beyond the character/byte cap is rejected by its cheap
+    // length gate before any full bytes.from_text allocation.
+    set over_chars to "a"
+    while length(over_chars) < limit
+        set over_chars to over_chars + over_chars
+    end
+    set over_chars to over_chars + "a"
+    expect length(over_chars) to be limit + 1
+    set over_chars_info to TreeSitterRedblue.validate_source(over_chars)
+    expect over_chars_info.ok to be no
+    expect over_chars_info.bounded to be yes
+    expect over_chars_info.bytes to be nothing
+    expect over_chars_info.length to be 0
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], over_chars)) to be no
+    // A text character length under the cap whose UTF-8 byte length exceeds
+    // the byte budget is rejected by chunked scanning before full conversion.
+    set multi_text to "é"
+    while length(multi_text) < limit
+        set multi_text to multi_text + multi_text
+    end
+    expect length(multi_text) to be limit
+    set multi_info to TreeSitterRedblue.validate_source(multi_text)
+    expect multi_info.ok to be no
+    expect multi_info.bounded to be yes
+    expect multi_info.bytes to be nothing
+    expect multi_info.length to be 0
+    // Oversized kind rejects at its much smaller scalar cap.
+    set over_kind to ""
+    set k to 0
+    while k < 257
+        set over_kind to over_kind + "k"
+        set k to k + 1
+    end
+    expect TreeSitterRedblue.kind_valid(over_kind) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, over_kind, yes, 0, 1)) to be no
+    // Giant source list is rejected by its length before any full list copy.
+    set giant_source to bytes.from_text(over_chars)
+    expect length(giant_source) to be limit + 1
+    set giant_source_info to TreeSitterRedblue.validate_source(giant_source)
+    expect giant_source_info.ok to be no
+    expect giant_source_info.bounded to be yes
+    expect giant_source_info.bytes to be nothing
+    expect giant_source_info.length to be 0
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], giant_source)) to be no
+    // Giant adversarial node list is rejected by the node cap before copying.
+    set giant_nodes to []
+    set i to 0
+    while i < TreeSitterRedblue.tree_node_limit() + 1
+        append("giant_nodes", i)
+        set i to i + 1
+    end
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree(giant_nodes)) to be no
+    // Deeply nested and oversized unknown record fields are rejected without
+    // unbounded JSON serialization or crashes.
+    set deep_unknown to [1]
+    set depth to 0
+    while depth < 2000
+        set deep_unknown to [deep_unknown]
+        set depth to depth + 1
+    end
+    expect TreeSitterRedblue.tree_valid({nodes: [n], bogus_deep: deep_unknown}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], bogus_text: over_chars}) to be no
+    // Ordinary alternate key ordering remains accepted.
+    expect TreeSitterRedblue.tree_valid({source: "a", nodes: [n], source_length: 1}) to be yes
+end
+

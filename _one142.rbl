@@ -1,0 +1,26 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: validate_source copies list bytes and blocks TOCTOU mutation"
+    import TreeSitterRedblue
+    set raw to [97, 98]
+    set info to TreeSitterRedblue.validate_source(raw)
+    expect info.ok to be yes
+    expect info.bytes to be [97, 98]
+    append("raw", 120)
+    expect raw to be [97, 98, 120]
+    expect info.bytes to be [97, 98]
+    set raw to [99]
+    expect info.bytes to be [97, 98]
+    set info.bytes to [100, 101]
+    expect raw to be [99]
+    set source to [97, 98]
+    set t to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "ab", yes, 0, 2)], source)
+    expect TreeSitterRedblue.tree_valid(t) to be yes
+    append("source", 120)
+    expect t.source to be [97, 98]
+    set source to [195, 40]
+    expect TreeSitterRedblue.tree_valid(t) to be yes
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), t) to be yes
+end
+

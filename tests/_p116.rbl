@@ -1,0 +1,51 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exact pattern depth and node budget boundaries"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set deep to TreeSitterRedblue.any_pattern()
+    set i to 0
+    while i < 128
+        set deep to TreeSitterRedblue.both_pattern(deep, TreeSitterRedblue.any_pattern())
+        set i to i + 1
+    end
+    expect TreeSitterRedblue.pattern_valid(deep) to be yes
+    expect TreeSitterRedblue.matches(deep, n) to be yes
+    set too_deep to TreeSitterRedblue.both_pattern(deep, TreeSitterRedblue.any_pattern())
+    expect TreeSitterRedblue.pattern_valid(too_deep) to be no
+    set caught_depth to no
+    try
+        set ignored to TreeSitterRedblue.matches(too_deep, n)
+    catch error
+        set caught_depth to yes
+    end
+    expect caught_depth to be yes
+    set level to []
+    set j to 0
+    while j < 512
+        append("level", TreeSitterRedblue.any_pattern())
+        set j to j + 1
+    end
+    while length(level) > 1
+        set next_level to []
+        set k to 0
+        while k < length(level)
+            append("next_level", TreeSitterRedblue.either_pattern(level[k], level[k + 1]))
+            set k to k + 2
+        end
+        set level to next_level
+    end
+    expect TreeSitterRedblue.pattern_valid(level[0]) to be yes
+    expect TreeSitterRedblue.matches(level[0], n) to be yes
+    set over_budget to TreeSitterRedblue.both_pattern(level[0], TreeSitterRedblue.any_pattern())
+    expect TreeSitterRedblue.pattern_valid(over_budget) to be no
+    set caught_budget to no
+    try
+        set ignored to TreeSitterRedblue.query(over_budget, TreeSitterRedblue.tree([n]))
+    catch error
+        set caught_budget to yes
+    end
+    expect caught_budget to be yes
+end
+

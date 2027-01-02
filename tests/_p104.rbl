@@ -1,0 +1,34 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: bounded loop direct entry validates node and skipped malformed branches"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    expect TreeSitterRedblue.matches(TreeSitterRedblue.any_pattern(), n) to be yes
+    set bad_branch to TreeSitterRedblue.both_pattern(TreeSitterRedblue.named_pattern("absent"), {tag: "bogus"})
+    set caught_branch to no
+    try
+        set ignored to TreeSitterRedblue.matches(bad_branch, n)
+    catch error
+        set caught_branch to yes
+    end
+    expect caught_branch to be yes
+    set zero_div_caught to no
+    try
+        set ignored_zero_div to 0 / 0
+    catch error
+        set zero_div_caught to yes
+    end
+    expect zero_div_caught to be yes
+    set bad_nodes to [nothing, -1, "node", [], {id: 0, kind: "call", named: yes, start_byte: -1, end_byte: 1}]
+    for each bn in bad_nodes
+        set caught_node to no
+        try
+            set ignored_node to TreeSitterRedblue.matches(TreeSitterRedblue.any_pattern(), bn)
+        catch error
+            set caught_node to yes
+        end
+        expect caught_node to be yes
+    end
+end
+

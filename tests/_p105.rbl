@@ -1,0 +1,47 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: cyclic wide pattern DAGs and malformed sources stay bounded and rejected"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set self_too to TreeSitterRedblue.either_pattern(TreeSitterRedblue.any_pattern(), TreeSitterRedblue.any_pattern())
+    set self_too.right to self_too
+    // Snapshot self-assignment remains an acyclic either(any, any) pattern.
+    expect TreeSitterRedblue.pattern_valid(self_too) to be yes
+    expect TreeSitterRedblue.matches(self_too, n) to be yes
+    set shared to TreeSitterRedblue.any_pattern()
+    set level to 0
+    while level < 20
+        set shared to TreeSitterRedblue.both_pattern(shared, shared)
+        set level to level + 1
+    end
+    expect TreeSitterRedblue.pattern_valid(shared) to be no
+    set caught_dag to no
+    try
+        set ignored_dag to TreeSitterRedblue.matches(shared, n)
+    catch error
+        set caught_dag to yes
+    end
+    expect caught_dag to be yes
+    set nan_src_caught to no
+    try
+        set ignored_nan_src to 0 / 0
+    catch error
+        set nan_src_caught to yes
+    end
+    expect nan_src_caught to be yes
+    set inf_src_caught to no
+    try
+        set ignored_inf_src to 1 / 0
+    catch error
+        set inf_src_caught to yes
+    end
+    expect inf_src_caught to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], 1e308)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], 0 - 1e308)) to be no
+    set short_n to TreeSitterRedblue.node(1, "x", yes, 0, 1)
+    expect TreeSitterRedblue.tree_valid({nodes: [short_n], source_bytes: [97], source_length: 2}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [short_n], source_bytes: [97], source_length: 1}) to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_bytes: [97], source_length: 2}) to be no
+end
+

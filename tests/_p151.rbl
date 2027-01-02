@@ -1,0 +1,54 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: zero-width same-start siblings close while nonzero equal-start stays parent-first"
+    import TreeSitterRedblue
+    // A zero-width MISSING/ERROR node at X followed by a nonzero sibling at X
+    // is valid Tree-sitter output; the zero-width span closes before the sibling.
+    set point_then_long to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "missing", yes, 2, 2),
+        TreeSitterRedblue.node(1, "long", yes, 2, 4)
+    ])
+    expect TreeSitterRedblue.tree_valid(point_then_long) to be yes
+    set point_at_zero_then_long to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "error", yes, 0, 0),
+        TreeSitterRedblue.node(1, "long", yes, 0, 1)
+    ])
+    expect TreeSitterRedblue.tree_valid(point_at_zero_then_long) to be yes
+    set parent_then_point to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "parent", yes, 0, 4),
+        TreeSitterRedblue.node(1, "point", yes, 0, 0)
+    ])
+    expect TreeSitterRedblue.tree_valid(parent_then_point) to be yes
+    // Zero-width child followed by a nonzero sibling inside the same parent.
+    set parent_zero_child_sibling to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "parent", yes, 0, 8),
+        TreeSitterRedblue.node(1, "missing", yes, 2, 2),
+        TreeSitterRedblue.node(2, "sibling", yes, 2, 4)
+    ])
+    expect TreeSitterRedblue.tree_valid(parent_zero_child_sibling) to be yes
+    // Nonzero equal-start parent-first policy is unchanged.
+    set nonzero_child_before_parent to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "child", yes, 2, 4),
+        TreeSitterRedblue.node(1, "parent", yes, 2, 8)
+    ])
+    expect TreeSitterRedblue.tree_valid(nonzero_child_before_parent) to be no
+    // Multiple zero-width MISSING/ERROR nodes at the same offset are valid.
+    set duplicate_zero to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "missing", yes, 2, 2),
+        TreeSitterRedblue.node(1, "missing2", yes, 2, 2)
+    ])
+    expect TreeSitterRedblue.tree_valid(duplicate_zero) to be yes
+    set duplicate_missing_depth to TreeSitterRedblue.tree([
+        {id: 0, kind: "MISSING", named: no, start_byte: 2, end_byte: 2, depth: 0},
+        {id: 1, kind: "MISSING", named: no, start_byte: 2, end_byte: 2, depth: 0}
+    ])
+    expect TreeSitterRedblue.tree_valid(duplicate_missing_depth) to be yes
+    set later_point to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "point", yes, 0, 0),
+        TreeSitterRedblue.node(1, "next", yes, 1, 2),
+        TreeSitterRedblue.node(2, "tail", yes, 2, 2)
+    ])
+    expect TreeSitterRedblue.tree_valid(later_point) to be yes
+end
+

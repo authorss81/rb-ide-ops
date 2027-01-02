@@ -1,0 +1,27 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: query/captures reject invalid trees and malformed nodes"
+    import TreeSitterRedblue
+    set bad_tree to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a", yes, 0, 1),
+        TreeSitterRedblue.node(0, "b", yes, 2, 3)
+    ])
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.query(TreeSitterRedblue.any_pattern(), bad_tree)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+    set caught2 to no
+    try
+        set ignored to TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), bad_tree)
+    catch error
+        set caught2 to yes
+    end
+    expect caught2 to be yes
+    set bad_node_tree to TreeSitterRedblue.tree([1, 2])
+    expect TreeSitterRedblue.tree_valid(bad_node_tree) to be no
+end
+

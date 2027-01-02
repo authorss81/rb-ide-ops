@@ -1,0 +1,14 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: constructor rejects extra and missing node fields instead of sanitizing"
+    import TreeSitterRedblue
+    set extra_node to {id: 0, kind: "call", named: yes, start_byte: 0, end_byte: 4, extra: "keep-me-honest"}
+    set missing_node to {id: 0, kind: "call", named: yes, start_byte: 0}
+    expect TreeSitterRedblue.node_valid(extra_node) to be no
+    expect TreeSitterRedblue.node_valid(missing_node) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([extra_node])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([missing_node])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "call", yes, 0, 4), extra_node])) to be no
+end
+

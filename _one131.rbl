@@ -1,0 +1,26 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: malformed continuation positions return no instead of throwing"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.utf8_valid_bytes([224, "x", 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([224, 128, "x"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([237, "x", 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([237, 128, "x"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, "x", 128, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, 144, "x", 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([240, 144, 128, "x"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([244, "x", 128, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([244, 143, 128, "x"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([194, "x"]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([194, 127]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([224, "x", 128, 65]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [224, "x", 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(1, [224, "x", 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(2, [240, 144, "x", 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_at_offset(0, [224, "x", 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_at_offset(1, [237, 128, "x"]) to be no
+    expect TreeSitterRedblue.byte_boundary_at_offset(2, [240, 144, "x", 128]) to be no
+    expect TreeSitterRedblue.byte_boundary_at_offset(3, [244, 143, 128, "x"]) to be no
+end
+

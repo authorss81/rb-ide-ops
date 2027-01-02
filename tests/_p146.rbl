@@ -1,0 +1,42 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: wide pattern rejects on max-size tree within per-node work allowance"
+    import TreeSitterRedblue
+    set ns to []
+    set i to 0
+    while i < TreeSitterRedblue.tree_node_limit()
+        append("ns", TreeSitterRedblue.node(i, "leaf", yes, i * 2, i * 2 + 1))
+        set i to i + 1
+    end
+    set max_source to "a"
+    while length(max_source) < 20000
+        set max_source to max_source + max_source
+    end
+    set max_tree to TreeSitterRedblue.tree(ns, max_source)
+    expect TreeSitterRedblue.tree_valid(max_tree) to be yes
+    // Per-node allowance is bounded, so a wide pattern still rejects on a large tree.
+    set level to []
+    set j to 0
+    while j < 256
+        append("level", TreeSitterRedblue.any_pattern())
+        set j to j + 1
+    end
+    while length(level) > 1
+        set next_level to []
+        set k to 0
+        while k < length(level)
+            append("next_level", TreeSitterRedblue.both_pattern(level[k], level[k + 1]))
+            set k to k + 2
+        end
+        set level to next_level
+    end
+    set caught_wide to no
+    try
+        set ignored_wide to TreeSitterRedblue.query(level[0], max_tree)
+    catch error
+        set caught_wide to yes
+    end
+    expect caught_wide to be yes
+end
+

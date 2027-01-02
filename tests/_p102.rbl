@@ -1,0 +1,25 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: validated loop entry enforces node and skipped-branch validation"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set bad_right to TreeSitterRedblue.both_pattern(TreeSitterRedblue.named_pattern("absent"), {tag: "bogus"})
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.matches(bad_right, n)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+    set caught2 to no
+    try
+        set ignored2 to TreeSitterRedblue.matches(TreeSitterRedblue.any_pattern(), {named: yes, kind: "call"})
+    catch error
+        set caught2 to yes
+    end
+    expect caught2 to be yes
+    set good to TreeSitterRedblue.both_pattern(TreeSitterRedblue.named_pattern("call"), TreeSitterRedblue.any_pattern())
+    expect TreeSitterRedblue.matches(good, n) to be yes
+end
+

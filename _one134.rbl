@@ -1,0 +1,44 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: metadata alias conflicts cover every mismatch class"
+    import TreeSitterRedblue
+    set n1 to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    set n2 to TreeSitterRedblue.node(0, "x", yes, 0, 2)
+    // Same byte length but different bytes across every pair of byte aliases.
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "a", source_text: "b"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "a", source_bytes: [98]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_text: "a", source_bytes: [98]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n2], source: "é", source_bytes: [195, 170]}) to be no
+    // Length-vs-text conflicts in both declaration orders.
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "ab", source_length: 1}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_length: 1, source: "ab"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_text: "ab", source_length: 1}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_length: 1, source_text: "ab"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_bytes: [97, 98], source_length: 1}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_length: 1, source_bytes: [97, 98]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "ab", source_text: "a"}) to be no
+    // document is never accepted, including when declared with a nothing value.
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], document: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "a", document: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_length: 1, document: nothing}) to be no
+    // Known source metadata keys explicitly set to nothing must fail closed,
+    // not silently downgrade a byte-bearing or partial tree to unbounded.
+    set huge_span_node to TreeSitterRedblue.node(0, "huge", yes, 0, 1048576)
+    expect TreeSitterRedblue.tree_valid({nodes: [huge_span_node], source: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [huge_span_node], source_bytes: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [huge_span_node], source_text: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [huge_span_node], source_length: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "a", source_bytes: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_bytes: [97], source_text: nothing}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source_text: "a", source_length: nothing}) to be no
+    // Source-free constructor output omits the optional source key entirely.
+    set source_free_tree to TreeSitterRedblue.tree([n1])
+    expect contains(keys(source_free_tree), "source") to be no
+    expect TreeSitterRedblue.tree_valid(source_free_tree) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n1], nothing)) to be yes
+    // Fully consistent aliases remain accepted.
+    expect TreeSitterRedblue.tree_valid({nodes: [n1], source: "a", source_bytes: [97], source_text: "a", source_length: 1}) to be yes
+    expect TreeSitterRedblue.tree_valid({nodes: [n2], source: "é", source_bytes: [195, 169], source_text: "é", source_length: 2}) to be yes
+end
+

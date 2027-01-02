@@ -1,0 +1,20 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: pattern sub-records and result records remain mutation-isolated"
+    import TreeSitterRedblue
+    set child to TreeSitterRedblue.named_pattern("call")
+    set p to TreeSitterRedblue.both_pattern(child, TreeSitterRedblue.any_pattern())
+    set call_tree to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "call", yes, 0, 4)], "call")
+    set captured to TreeSitterRedblue.captures(p, call_tree)
+    set child.kind to "changed"
+    expect TreeSitterRedblue.pattern_valid(p) to be yes
+    expect TreeSitterRedblue.captures(p, call_tree) to be [0]
+    set src to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "call", yes, 0, 4)], "call")
+    set first to TreeSitterRedblue.query(TreeSitterRedblue.any_pattern(), src) at 0
+    set first.start_byte to 99
+    set second to TreeSitterRedblue.query(TreeSitterRedblue.any_pattern(), src) at 0
+    expect second.start_byte to be 0
+    expect TreeSitterRedblue.tree_valid(src) to be yes
+end
+

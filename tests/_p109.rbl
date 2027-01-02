@@ -1,0 +1,21 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: wrong-typed pattern tags and missing fields are rejected"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.pattern_valid({tag: 1}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: yes}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "either", left: TreeSitterRedblue.any_pattern()}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "both", right: TreeSitterRedblue.any_pattern()}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "named", kind: nothing}) to be no
+    expect TreeSitterRedblue.pattern_valid({tag: "anonymous"}) to be no
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.matches({tag: 1}, n)
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+end
+

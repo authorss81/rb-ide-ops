@@ -1,0 +1,37 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: invalid patterns are rejected on every query/eval path"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set src to TreeSitterRedblue.tree([n])
+    set bads to [
+        {tag: "bogus"},
+        {},
+        {tag: "named"},
+        {tag: "named", kind: ""},
+        {tag: "anonymous", kind: 5},
+        {tag: "both", left: TreeSitterRedblue.any_pattern()},
+        {tag: "either", left: nothing, right: TreeSitterRedblue.any_pattern()},
+        {tag: "both", left: {tag: "bogus"}, right: TreeSitterRedblue.any_pattern()}
+    ]
+    for each bad in bads
+        expect TreeSitterRedblue.pattern_valid(bad) to be no
+        expect TreeSitterRedblue.all_spans_valid(bad, src) to be no
+        set caught to no
+        try
+            set ignored to TreeSitterRedblue.matches(bad, n)
+        catch error
+            set caught to yes
+        end
+        expect caught to be yes
+        set caught2 to no
+        try
+            set ignored2 to TreeSitterRedblue.query(bad, src)
+        catch error
+            set caught2 to yes
+        end
+        expect caught2 to be yes
+    end
+end
+

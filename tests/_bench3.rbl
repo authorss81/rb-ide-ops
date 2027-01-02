@@ -1,0 +1,5 @@
+import TreeSitterRedblue
+test "bench"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "leaf", yes, 0, 1)) to be yes
+end

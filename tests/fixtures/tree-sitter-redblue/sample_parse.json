@@ -1,0 +1,15 @@
+{
+  "source": "set answer to \"héllo\"\nsay answer\n",
+  "nodes": [
+    {"id": 0, "kind": "source_file", "named": true, "start_byte": 0, "end_byte": 34},
+    {"id": 1, "kind": "assignment", "named": true, "start_byte": 0, "end_byte": 22},
+    {"id": 2, "kind": "set", "named": false, "start_byte": 0, "end_byte": 3},
+    {"id": 3, "kind": "identifier", "named": true, "start_byte": 4, "end_byte": 10},
+    {"id": 4, "kind": "to", "named": false, "start_byte": 11, "end_byte": 13},
+    {"id": 5, "kind": "string", "named": true, "start_byte": 14, "end_byte": 22},
+    {"id": 6, "kind": "string_content", "named": true, "start_byte": 15, "end_byte": 21},
+    {"id": 7, "kind": "call", "named": true, "start_byte": 23, "end_byte": 33},
+    {"id": 8, "kind": "say", "named": false, "start_byte": 23, "end_byte": 26},
+    {"id": 9, "kind": "identifier", "named": true, "start_byte": 27, "end_byte": 33}
+  ]
+}

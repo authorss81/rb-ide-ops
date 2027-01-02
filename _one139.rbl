@@ -1,0 +1,31 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: all_spans_valid fails closed without concrete byte boundary proof"
+    import TreeSitterRedblue
+    set p to TreeSitterRedblue.any_pattern()
+    // A multibyte source whose split point only numeric metadata leaves
+    // unverifiable must fail closed, while concrete bytes prove boundaries.
+    set split_node to TreeSitterRedblue.node(0, "a", yes, 0, 1)
+    set absent_tree to TreeSitterRedblue.tree([split_node])
+    expect TreeSitterRedblue.tree_valid(absent_tree) to be yes
+    expect TreeSitterRedblue.tree_valid_result(absent_tree).boundaries to be no
+    expect TreeSitterRedblue.all_spans_valid(p, absent_tree) to be no
+    set numeric_tree to TreeSitterRedblue.tree([split_node], 2)
+    expect TreeSitterRedblue.tree_valid(numeric_tree) to be yes
+    expect TreeSitterRedblue.tree_valid_result(numeric_tree).boundaries to be no
+    expect TreeSitterRedblue.all_spans_valid(p, numeric_tree) to be no
+    set length_tree to {nodes: [split_node], source_length: 2}
+    expect TreeSitterRedblue.tree_valid(length_tree) to be yes
+    expect TreeSitterRedblue.tree_valid_result(length_tree).boundaries to be no
+    expect TreeSitterRedblue.all_spans_valid(p, length_tree) to be no
+    set concrete_tree to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 2)], "é")
+    expect TreeSitterRedblue.tree_valid_result(concrete_tree).boundaries to be yes
+    expect TreeSitterRedblue.all_spans_valid(p, concrete_tree) to be yes
+    // A numeric-only source that would split a multibyte scalar still has no
+    // boundary proof and all_spans_valid rejects even though the span itself
+    // is numerically within length.
+    set numeric_split to {nodes: [TreeSitterRedblue.node(0, "a", yes, 0, 1)], source_length: 2}
+    expect TreeSitterRedblue.all_spans_valid(p, numeric_split) to be no
+end
+

@@ -1,0 +1,3853 @@
+// Tree-sitter Redblue: parser node bindings and syntax tree query engine.
+//
+// This module implements the abstract model in lean/tree-sitter-redblue.lean:
+// trees are flat document-ordered lists of byte-ranged nodes and queries are
+// pattern filters over those nodes.  Patterns compose with both/either.
+// The Lean model mirrors the structural and numeric invariants below; runtime
+// additions over that abstract model (source-byte bounds, UTF-8 scalar
+// boundaries, duplicate-sibling rejection with equal-span parent/child and
+// zero-width recovery support, control-character rejection and the
+// node/pattern budgets) are documented explicitly in the Lean file as well.
+//
+// The implementation is hardened for untrusted syntax trees and query
+// patterns: constructors return fresh values, validators are total and never
+// crash on malformed inputs, and pattern evaluation is iterative with explicit
+// depth/node budgets and short-circuiting rather than unbounded recursion.
+//
+// Integer values are validated as finite, canonical non-negative JSON-style
+// integers within MAX_BYTE_OFFSET for ids and MAX_UNBOUNDED_TREE_SPAN /
+// MAX_SOURCE_BYTES for every node/span endpoint (fractional values,
+// non-finite values, booleans and negative zero spellings are rejected where
+// distinguishable).
+// Node/pattern kinds are compared by exact Unicode scalar sequence; callers
+// that need canonically equivalent identifiers must normalize to NFC first.
+//
+// Redblue scope contract: on the supported Redblue v0.49.3 runtime,
+// unqualified builtin names are resolved dynamically from the caller, while
+// module-local helper names, self-module calls, and qualified builtin
+// namespaces (`list`, `text`, `bytes`, `json`, `math`) resolve lexically to
+// the module/runtime definitions.  This module therefore contains zero
+// unqualified builtin calls; all builtin access goes through the
+// shadow-proof helper wrappers below and every internal helper call is a
+// lexical module-local call (no dynamic builtin fallback path). Qualified
+// namespace calls are used only for runtime namespaces listed above.
+// Module scratch state is threaded through explicit parameters or `st`
+// record fields with unique `tsr_*` prefixes rather than assigned to free
+// locals, so caller bindings cannot be clobbered or influence validation.
+// Shadowing tests exercise caller bindings for every helper, namespace,
+// exported name, and internal `tsr_*` parameter/closure name.  A different
+// embedding host with different name-resolution rules is outside this
+// module's safety contract and must provide an isolated module scope.
+//
+// Type predicates are total and fail-closed: each uses several independent
+// operation probes and strict identity checks instead of trusting a single
+// coercion-prone probe.  Byte hot paths apply explicit boolean/number gates
+// before range or UTF-8 decoding, and exact metadata presence is checked
+// independently of record equality (records with explicit `nothing` fields
+// or unknown fields are rejected).
+//
+// Parser integration boundary: this module consumes flat document-ordered
+// node records ({id, kind, named, start_byte, end_byte}) and optional source
+// metadata, which is the shape Tree-sitter cursor/query decoding produces.
+// The core runtime has no native Tree-sitter FFI binding yet (tracked as
+// [BLOCKED_BY_CORE] in docs/OUT_OF_SCOPE_FINDINGS_LEDGER.md), so parser
+// producers adapt their parse output into these records; see
+// tests/fixtures/tree-sitter-redblue/sample_parse.json for an executable
+// fixture.  Trees constructed without source metadata cap spans at
+// MAX_SOURCE_BYTES and report tree_valid_result(...).bounded as no; callers
+// that slice source text should provide byte-bearing source, source_bytes or
+// source_text so spans are bounded by the concrete source length and proven
+// UTF-8 scalar boundaries.  Numeric source/source_length metadata bounds span
+// length only (bytes are unavailable for boundary checks) and is reported as
+// bounded=no/boundaries=no; because interior UTF-8 scalar boundaries cannot
+// be proven from a number alone, tree_valid rejects spans whose endpoints are
+// not the provable document endpoints 0 or source_length.
+// High-level query/captures are boundary-safe by default and reject trees
+// without proven UTF-8 scalar boundaries; use query_structural/
+// captures_structural only when an explicit structural-only traversal is
+// intended. query_byte_safe/captures_byte_safe remain as explicit aliases.
+//
+// Query/capture result accumulation is linear (qualified list.filter/map over
+// the validated node list, without a growing-copy append helper), capped by
+// MAX_TREE_NODES.  Query evaluation charges every frame step against one aggregate work budget
+// shared across all tree nodes (MAX_QUERY_WORK plus a linear per-tree-node
+// allowance), preventing pattern-size times tree-size amplification while
+// keeping large-tree small-pattern queries usable.  Text sources are
+// byte-bounded in chunks before a full byte copy is allocated, and numeric
+// checks reject non-finite/out-of-range values defensively even though the
+// current runtime refuses to construct NaN or Infinity directly.
+//
+// Pattern cycles: cycles/self-references (if a runtime permits reference
+// cycles) and shared DAG expansion are bounded by the explicit depth (128) and
+// expanded-node (1024) budgets during validation and evaluation without
+// comparing record values.  Redblue assignment snapshots values, so
+// self-assignment produces an acyclic copy; validation still fails closed on
+// malformed snapshots.
+
+module TreeSitterRedblue
+    constant MAX_QUERY_TEXT_LENGTH to 4096
+    constant MAX_QUERY_AST_DEPTH to 64
+    constant MAX_QUERY_AST_NODES to 512
+    constant MAX_QUERY_CAPTURES to 256
+    constant MAX_REGEX_PATTERN_LENGTH to 128
+    constant PATTERN_ANY to "any"
+    constant PATTERN_NAMED to "named"
+    constant PATTERN_ANONYMOUS to "anonymous"
+    constant PATTERN_BOTH to "both"
+    constant PATTERN_EITHER to "either"
+
+    // Hard bounds that keep adversarial patterns and trees from exhausting the VM.
+    constant MAX_PATTERN_DEPTH to 128
+    constant MAX_PATTERN_NODES to 1024
+    constant MAX_TREE_NODES to 10000
+    constant MAX_BYTE_OFFSET to 2147483647
+    // Tight cap on the number of source bytes copied/scanned by validators.
+    // Raise this constant deliberately if a caller needs larger documents.
+    constant MAX_SOURCE_BYTES to 1048576
+    // Exported node/pattern kinds are identifiers shown in editors.  Cap their
+    // scalar length and reject C0/C1/DEL controls plus Unicode format/bidi
+    // controls (Trojan-Source class) in one linear UTF-8 scan.
+    constant MAX_KIND_LENGTH to 256
+    // Aggregate evaluator step budget for one query/captures call.  Each
+    // pattern-node visit and each frame transition charges one unit;
+    // exhausting the budget rejects catchably instead of multiplying a
+    // 1024-node pattern by up to 10000 tree nodes without bound.  The
+    // per-tree-node allowance is derived from the validated multiply-counted
+    // pattern node count (base + factor * pattern nodes, capped at
+    // MAX_QUERY_WORK_PER_TREE_NODE) so a valid depth-3 composed pattern still
+    // runs over a max-size tree while wide patterns over many nodes reject.
+    constant MAX_QUERY_WORK to 12000
+    constant QUERY_WORK_PER_TREE_NODE to 8
+    constant QUERY_WORK_PER_PATTERN_NODE to 2
+    constant MAX_QUERY_WORK_PER_TREE_NODE to 64
+    // No-source trees cannot verify UTF-8 boundary alignment against concrete
+    // source bytes, but their spans are still capped at the same
+    // MAX_SOURCE_BYTES document limit so downstream slicing cannot address
+    // multi-gigabyte allocations.  tree_valid_result reports bounded=no.
+    constant MAX_UNBOUNDED_TREE_SPAN to MAX_SOURCE_BYTES
+    // Consecutive nonzero equal-span nodes are only accepted as a single
+    // nested parent/child pair.  Longer chains are rejected even when optional
+    // depth metadata is absent, closing the depth-less duplicate-sibling
+    // bypass while preserving equal-span wrapper pairs.
+    constant MAX_EQUAL_SPAN_CHAIN to 2
+    // Host capability probe: when integral floats render canonically ("1"/"0"),
+    // the floor/range checks in whole_nonnegative already prove canonical
+    // integer form, so the per-value text gate can be skipped on this runtime.
+    // Hosts preserving "1.0"/"-0.0" spellings still run the text gate.
+    constant CANONICAL_INTEGRAL_TEXT_RUNTIME to (text.join([1.0], "") is "1") and (text.join([0 - 0.0], "") is "0")
+
+    to source_byte_limit()
+        give back MAX_SOURCE_BYTES
+    end
+
+    to tree_node_limit()
+        give back MAX_TREE_NODES
+    end
+
+    to query_work_limit()
+        give back MAX_QUERY_WORK
+    end
+
+    // Shadow-proof primitive wrappers.  Redblue resolves unqualified builtin
+    // names through caller dynamic scope, so module internals only use
+    // lexically resolved module helpers and qualified namespace calls.
+    to shadow_len(value)
+        give back list.length(value)
+    end
+    to shadow_text(value)
+        give back text.join([value], "")
+    end
+    to shadow_text_length_impl(value, st)
+        // Cheap text-only shape probe with no byte allocation.  Returns -1 for
+        // non-text values (and malformed text-like coercions) so callers can
+        // enforce length caps before any full bytes.from_text conversion.
+        try
+            if (value is nothing) or (value is yes) or (value is no) then
+                give back -1
+            end
+            if text.starts_with(value, "") is no then
+                give back -1
+            end
+            if text.ends_with(value, "") is no then
+                give back -1
+            end
+            if not (text.slice(value, 0, 0) is "") then
+                give back -1
+            end
+            set st.tsr_tpl_len to shadow_len(value)
+            if whole_nonnegative(st.tsr_tpl_len) is no then
+                give back -1
+            end
+            give back st.tsr_tpl_len
+        catch error
+            give back -1
+        end
+    end
+    to shadow_text_length(value)
+        give back shadow_text_length_impl(value, {tsr_tpl_len: nothing})
+    end
+    to shadow_contains(host, needle)
+        give back text.contains(host, needle)
+    end
+    to shadow_starts_with(host, prefix)
+        give back text.starts_with(host, prefix)
+    end
+    to shadow_ends_with(host, suffix)
+        give back text.ends_with(host, suffix)
+    end
+    to shadow_is_text_impl(value, st)
+        // Multiple independent probes must all agree that value is exact text.
+        // Fail closed: cheap text probes + JSON string round-trip for small/medium
+        // values + bytes.from_text/bytes.text round-trip for all values. The byte
+        // round-trip is an independent text-only encoding path that rejects coerced
+        // non-text values and also rejects lossy surrogate repair.
+        try
+            if (value is nothing) or (value is yes) or (value is no) then
+                give back no
+            end
+            if text.starts_with(value, "") is no then
+                give back no
+            end
+            if text.ends_with(value, "") is no then
+                give back no
+            end
+            if not (text.slice(value, 0, 0) is "") then
+                give back no
+            end
+            set st.tsr_shadow_text_len to shadow_len(value)
+            if whole_nonnegative(st.tsr_shadow_text_len) is no then
+                give back no
+            end
+            if st.tsr_shadow_text_len <= 65536 then
+                set st.tsr_shadow_text_encoded to json.stringify(value)
+                if shadow_starts_with(st.tsr_shadow_text_encoded, "\"") is no then
+                    give back no
+                end
+                if shadow_ends_with(st.tsr_shadow_text_encoded, "\"") is no then
+                    give back no
+                end
+                set st.tsr_shadow_text_decoded to json.parse(st.tsr_shadow_text_encoded)
+                if not (st.tsr_shadow_text_decoded is value) then
+                    give back no
+                end
+            end
+            if st.tsr_shadow_text_len > MAX_SOURCE_BYTES then
+                give back no
+            end
+            // Chunked byte round-trip: bounded memory for any accepted text
+            // and no full-value bytes.from_text allocation before size gates.
+            set st.tsr_shadow_text_offset to 0
+            while st.tsr_shadow_text_offset < st.tsr_shadow_text_len
+                set st.tsr_shadow_text_remaining to st.tsr_shadow_text_len - st.tsr_shadow_text_offset
+                set st.tsr_shadow_text_chunk to 65536
+                if st.tsr_shadow_text_remaining < st.tsr_shadow_text_chunk then
+                    set st.tsr_shadow_text_chunk to st.tsr_shadow_text_remaining
+                end
+                set st.tsr_shadow_text_part to text.slice(value, st.tsr_shadow_text_offset, st.tsr_shadow_text_chunk)
+                set st.tsr_shadow_text_bytes to bytes.from_text(st.tsr_shadow_text_part)
+                if shadow_is_list(st.tsr_shadow_text_bytes) is no then
+                    give back no
+                end
+                if not (bytes.text(st.tsr_shadow_text_bytes) is st.tsr_shadow_text_part) then
+                    give back no
+                end
+                set st.tsr_shadow_text_offset to st.tsr_shadow_text_offset + st.tsr_shadow_text_chunk
+            end
+            give back yes
+        catch error
+            give back no
+        end
+    end
+    to shadow_is_text(value)
+        give back shadow_is_text_impl(value, {tsr_shadow_text_len: nothing, tsr_shadow_text_encoded: nothing, tsr_shadow_text_decoded: nothing, tsr_shadow_text_bytes: nothing, tsr_shadow_text_offset: nothing, tsr_shadow_text_remaining: nothing, tsr_shadow_text_chunk: nothing, tsr_shadow_text_part: nothing})
+    end
+    to shadow_is_number(value)
+        // Arithmetic probe family: finite numbers satisfy strict identity
+        // checks under multiplication/subtraction and differ from +0.5, while
+        // booleans/text/lists/records/nothing throw or coerce to a different
+        // type (strict `is` rejects "65" vs 65), decimal/bigint fail the
+        // arithmetic probes, and NaN/Infinity fail the non-finite probes.
+        try
+            if (value is nothing) or (value is yes) or (value is no) then
+                give back no
+            end
+            if ((value * 1) is value) and ((value - value) is 0) and (not ((value + 0.5) is value)) then
+                give back yes
+            end
+            give back no
+        catch error
+            give back no
+        end
+    end
+    to shadow_is_list_impl(value, st)
+        // Multiple independent list probes plus strict rejection of every
+        // other value class.  zip with an empty list is O(1) on large byte
+        // lists; deeper probes are bounded to small lists so 1 MiB source
+        // validation stays linear.  Fail closed: list operations must behave
+        // as true list operations (indexing, append-length semantics, reverse
+        // identity on boundary elements), and JSON encoding must be an array.
+        try
+            if (value is nothing) or (value is yes) or (value is no) then
+                give back no
+            end
+            if not (shadow_len(list.zip(value, [])) is 0) then
+                give back no
+            end
+            if not (shadow_len(list.zip([], value)) is 0) then
+                give back no
+            end
+            if shadow_is_text(value) is yes then
+                give back no
+            end
+            if shadow_is_number(value) is yes then
+                give back no
+            end
+            set st.tsr_shadow_list_len to list.length(value)
+            if whole_nonnegative(st.tsr_shadow_list_len) is no then
+                give back no
+            end
+            set st.tsr_shadow_list_record_access to no
+            try
+                set st.tsr_shadow_list_record_probe to value.__tsr_record_probe_a__
+                set st.tsr_shadow_list_record_access to yes
+            catch error
+                set st.tsr_shadow_list_record_access to no
+            end
+            if st.tsr_shadow_list_record_access is yes then
+                give back no
+            end
+            if st.tsr_shadow_list_len > 0 then
+                set st.tsr_shadow_list_first to value[0]
+                set st.tsr_shadow_list_last to value[st.tsr_shadow_list_len - 1]
+                if not (value[0] is st.tsr_shadow_list_first) then
+                    give back no
+                end
+                if not (value[st.tsr_shadow_list_len - 1] is st.tsr_shadow_list_last) then
+                    give back no
+                end
+            end
+            // Full-list reverse/copy and JSON probes are bounded to small
+            // lists; oversized adversarial lists reject by length at callers
+            // without ever allocating a reversed copy.
+            if st.tsr_shadow_list_len <= 4096 then
+                if st.tsr_shadow_list_len > 0 then
+                    set st.tsr_shadow_list_rev to list.reverse(value)
+                    if not (shadow_len(st.tsr_shadow_list_rev) is st.tsr_shadow_list_len) then
+                        give back no
+                    end
+                    if not (st.tsr_shadow_list_rev[0] is st.tsr_shadow_list_last) then
+                        give back no
+                    end
+                    if not (st.tsr_shadow_list_rev[st.tsr_shadow_list_len - 1] is st.tsr_shadow_list_first) then
+                        give back no
+                    end
+                end
+            end
+            if st.tsr_shadow_list_len <= 64 then
+                if not (shadow_len(list.map(value, to (tsr_list_map_item) give back tsr_list_map_item end)) is st.tsr_shadow_list_len) then
+                    give back no
+                end
+                if not (shadow_len(list.filter(value, to (tsr_list_filter_item) give back yes end)) is st.tsr_shadow_list_len) then
+                    give back no
+                end
+                if not (shadow_len(list.enumerate(value)) is st.tsr_shadow_list_len) then
+                    give back no
+                end
+                if not (shadow_len(list.reverse(value)) is st.tsr_shadow_list_len) then
+                    give back no
+                end
+            end
+            give back yes
+        catch error
+            give back no
+        end
+    end
+    to shadow_is_list(value)
+        give back shadow_is_list_impl(value, {tsr_shadow_list_len: nothing, tsr_shadow_list_record_access: nothing, tsr_shadow_list_record_probe: nothing, tsr_shadow_list_first: nothing, tsr_shadow_list_last: nothing, tsr_shadow_list_encoded: nothing, tsr_shadow_list_rev: nothing})
+    end
+    to shadow_is_record_impl(value, st)
+        // Supported Redblue runtime record barrier: reject every other closed
+        // runtime type class (nothing/bools/text/numbers/lists) with independent
+        // probes, then require absent-key property access to yield exactly
+        // `nothing`.  This module does not serialize arbitrary records (unknown
+        // fields may be huge/nested); the guarantee relies on the documented
+        // v0.49.3+ closed runtime type set where non-records have no missing
+        // property access.  Hosts violating that contract are outside scope.
+        try
+            if (value is nothing) or (value is yes) or (value is no) then
+                give back no
+            end
+            if shadow_is_text(value) is yes then
+                give back no
+            end
+            if shadow_is_number(value) is yes then
+                give back no
+            end
+            set st.tsr_shadow_record_list_probe to no
+            try
+                if shadow_len(list.zip(value, [])) is 0 then
+                    set st.tsr_shadow_record_list_probe to yes
+                end
+            catch error
+                set st.tsr_shadow_record_list_probe to no
+            end
+            if st.tsr_shadow_record_list_probe is yes then
+                give back no
+            end
+            if not (value.__tsr_record_probe_a__ is nothing) then
+                give back no
+            end
+            if not (value.__tsr_record_probe_b__ is nothing) then
+                give back no
+            end
+            // Do not serialize arbitrary records here: unknown fields can be
+            // huge or deeply nested.  The property-access probes above plus
+            // rejection of list/text/number classes identify records safely
+            // in bounded time on the documented runtime without allocating a
+            // JSON encoding.  Callers requiring exact record schemas use the
+            // bounded key/schema validators (node/pattern/tree).
+            give back yes
+        catch error
+            give back no
+        end
+    end
+    to shadow_is_record(value)
+        give back shadow_is_record_impl(value, {tsr_shadow_record_encoded: nothing, tsr_shadow_record_list_probe: nothing})
+    end
+    // Linear list construction uses r=qualified list.map/filter/enumerate only:
+    // every accumulated query/capture/span result is built in one or two O(n)
+    // passes over a pre-existing list instead of repeatedly copying a growing
+    // list through a push helper.  There is deliberately no comma-string range
+    // builder or quadratic append loop in this module.
+    to shadow_list_copy(items)
+        give back list.map(items, to (tsr_shadow_item) give back tsr_shadow_item end)
+    end
+    // Private fail-closed numeric guard decisions used by every numeric
+    // validator. Outcomes are observed arithmetic predicates so a host that
+    // supplies NaN/Infinity/overflow still rejects at the same gate. These
+    // helpers are intentionally not exported: callers must exercise them
+    // through public validators rather than supplying synthetic booleans.
+    to finite_numeric_guard_ok(self_equal, diff_is_zero, mul_is_zero, plus_one_differs)
+        // Require exact boolean probe outcomes so malformed/coerced seam
+        // inputs fail closed rather than being treated as truthy.
+        if not (self_equal is yes) then
+            give back no
+        end
+        if not (diff_is_zero is yes) then
+            give back no
+        end
+        if not (mul_is_zero is yes) then
+            give back no
+        end
+        if not (plus_one_differs is yes) then
+            give back no
+        end
+        give back yes
+    end
+    to numeric_limit_guard_ok(nonnegative, within_limit)
+        if not (nonnegative is yes) then
+            give back no
+        end
+        if not (within_limit is yes) then
+            give back no
+        end
+        give back yes
+    end
+    to byte_self_equal_guard_ok(not_self_equal)
+        if not (not_self_equal is no) then
+            give back no
+        end
+        give back yes
+    end
+    to byte_range_guard_ok(nonnegative, within_255)
+        if not (nonnegative is yes) then
+            give back no
+        end
+        if not (within_255 is yes) then
+            give back no
+        end
+        give back yes
+    end
+
+    to shadow_reject_impl(message, st)
+        // Fail-closed dedicated rejection path: execute a chain of independent
+        // qualified runtime error triggers instead of trusting one operation
+        // (such as a lenient/patched JSON parser) or any caller-shadowable
+        // global binding.  There is deliberately no catch here: the first probe
+        // that raises aborts catchably with that error, while a probe that
+        // returns unexpectedly simply falls through to the next distinct
+        // primitive.  No unqualified builtin names are used.
+        set st.tsr_reject_ignored to json.parse("{")
+        set st.tsr_reject_ignored to list.length(0)
+        set st.tsr_reject_ignored to bytes.text(0)
+        set st.tsr_reject_ignored to math.floor("not-a-number")
+        set st.tsr_reject_ignored to text.join(0, "")
+        set st.tsr_reject_ignored to list.zip(0, [])
+        set st.tsr_reject_ignored to list.map(0, to (tsr_reject_item) give back tsr_reject_item end)
+        set st.tsr_reject_ignored to list.sort(0)
+        set st.tsr_reject_ignored to bytes.from_text(0)
+        // Defensive fallback for hypothetical hosts whose invalid calls coerce
+        // instead of raising: repeat an invalid conversion explicitly.
+        give back json.parse("{")
+    end
+    to shadow_reject(message)
+        give back shadow_reject_impl(message, {tsr_reject_ignored: nothing})
+    end
+
+    to whole_nonnegative_impl(value, st)
+        // reject booleans explicitly before numeric probes because some
+        // runtimes coerce yes/no in comparisons.
+        if (value is yes) or (value is no) then
+            give back no
+        end
+        // Arithmetic guard: malformed types throw and fail closed; NaN fails
+        // self-equality; Infinity fails finite arithmetic and the range gate.
+        // Host-supplied boolean seams are never trusted: probes always run on
+        // the concrete value itself.
+        try
+            set st.tsr_wn_self_equal to (value is value)
+            set st.tsr_wn_diff_is_zero to ((value - value) == 0)
+            set st.tsr_wn_mul_is_zero to ((value * 0) == 0)
+            set st.tsr_wn_plus_one to value + 1
+            set st.tsr_wn_plus_one_differs to ((st.tsr_wn_plus_one is value) is no)
+        catch error
+            give back no
+        end
+        if finite_numeric_guard_ok(st.tsr_wn_self_equal, st.tsr_wn_diff_is_zero, st.tsr_wn_mul_is_zero, st.tsr_wn_plus_one_differs) is no then
+            give back no
+        end
+        try
+            if numeric_limit_guard_ok((value < 0) is no, (value > MAX_BYTE_OFFSET) is no) is no then
+                give back no
+            end
+            set st.tsr_wn_floor to math.floor(value)
+        catch error
+            give back no
+        end
+        if (st.tsr_wn_floor is st.tsr_wn_floor) is no then
+            give back no
+        end
+        if st.tsr_wn_floor != value then
+            give back no
+        end
+        if value - st.tsr_wn_floor != 0 then
+            give back no
+        end
+        // Canonical integer spelling gate, expressed as text equality with the
+        // floor value so canonical runtimes need only two conversions rather
+        // than five substring/prefix scans.  Hosts that preserve "1.0" or
+        // "-0.0" spellings reject them here; canonical runtimes (where those
+        // render as "1"/"0") remain accepted as documented in the blocker note.
+        if CANONICAL_INTEGRAL_TEXT_RUNTIME is no then
+            try
+                set st.tsr_wn_text to shadow_text(value)
+                if st.tsr_wn_text != shadow_text(st.tsr_wn_floor) then
+                    give back no
+                end
+                if value == 0 then
+                    if st.tsr_wn_text != shadow_text(0) then
+                        give back no
+                    end
+                end
+            catch error
+                give back no
+            end
+        end
+        give back yes
+    end
+    to whole_nonnegative(value)
+        give back whole_nonnegative_impl(value, {tsr_wn_self_equal: nothing, tsr_wn_diff_is_zero: nothing, tsr_wn_mul_is_zero: nothing, tsr_wn_plus_one: nothing, tsr_wn_plus_one_differs: nothing, tsr_wn_text: nothing, tsr_wn_floor: nothing})
+    end
+
+    // Fast bounded validator for single byte values (0..255).  Pure
+    // constant-time numeric checks (no per-byte string formatting or text
+    // scans), safe to call in per-byte decoder loops over MAX_SOURCE_BYTES.
+    to byte_canonical_text_valid_impl(value, st)
+        // Canonical-integer text gate shared by byte validators: reject any
+        // float/exponent/signed rendering so integral floats (e.g. "1.0") do
+        // not slip through on runtimes that preserve such spellings.  Scratch
+        // text is stored in `st` so no free local can be clobbered.
+        if shadow_is_number(value) is no then
+            give back no
+        end
+        if (value is yes) or (value is no) then
+            give back no
+        end
+        if byte_self_equal_guard_ok(value != value) is no then
+            give back no
+        end
+        try
+            set st.tsr_bc_text to shadow_text(value)
+            if shadow_is_text(st.tsr_bc_text) is no then
+                give back no
+            end
+            if st.tsr_bc_text is "" then
+                give back no
+            end
+            if shadow_contains(st.tsr_bc_text, ".") is yes then
+                give back no
+            end
+            if shadow_contains(st.tsr_bc_text, "e") is yes then
+                give back no
+            end
+            if shadow_contains(st.tsr_bc_text, "E") is yes then
+                give back no
+            end
+            if shadow_starts_with(st.tsr_bc_text, "-") is yes then
+                give back no
+            end
+            if shadow_starts_with(st.tsr_bc_text, "+") is yes then
+                give back no
+            end
+            give back yes
+        catch error
+            give back no
+        end
+    end
+    to byte_canonical_text_valid(value)
+        give back byte_canonical_text_valid_impl(value, {tsr_bc_text: nothing})
+    end
+
+    to byte_value_valid_impl(value, st)
+        // Reject booleans explicitly before numeric checks because some
+        // runtimes treat yes/no as numeric.  Self-equality rejects NaN, range
+        // checks reject infinity/out-of-range bytes, modulo rejects fractional
+        // values, and byte_canonical_text_valid enforces the canonical-integer
+        // text gate used by all span/id validators.
+        if shadow_is_number(value) is no then
+            give back no
+        end
+        if (value is yes) or (value is no) then
+            give back no
+        end
+        if byte_self_equal_guard_ok(value != value) is no then
+            give back no
+        end
+        if byte_range_guard_ok((value < 0) is no, (value > 255) is no) is no then
+            give back no
+        end
+        if (value % 1) != 0 then
+            give back no
+        end
+        if byte_canonical_text_valid(value) is no then
+            give back no
+        end
+        give back yes
+    end
+    to byte_value_valid(value)
+        give back byte_value_valid_impl(value, {})
+    end
+
+    // Byte validation with a caller-computed canonical-text probe.  Callers
+    // that validate many bytes (kind and source scans) probe the runtime's
+    // integral-float formatting once and only format per byte when the host
+    // can actually distinguish "65.0" from 65.
+    to byte_value_valid_gated_impl(value, need_text, st)
+        if shadow_is_number(value) is no then
+            give back no
+        end
+        if (value is yes) or (value is no) then
+            give back no
+        end
+        if byte_self_equal_guard_ok(value != value) is no then
+            give back no
+        end
+        if byte_range_guard_ok((value < 0) is no, (value > 255) is no) is no then
+            give back no
+        end
+        if (value % 1) != 0 then
+            give back no
+        end
+        if need_text is yes then
+            if byte_canonical_text_valid(value) is no then
+                give back no
+            end
+        end
+        give back yes
+    end
+    to byte_value_valid_gated(value, need_text)
+        give back byte_value_valid_gated_impl(value, need_text, {})
+    end
+
+    // Fail-closed scalar-text gate: bytes.from_text on some hosts repairs
+    // unpaired surrogates (for example to U+FFFD) instead of failing.  Require
+    // the byte encoding to decode back to the exact original text so repaired,
+    // dropped or offset-shifting text is rejected rather than silently accepted.
+    to text_roundtrip_valid(text_value, byte_list)
+        if shadow_is_text(text_value) is no then
+            give back no
+        end
+        if shadow_is_list(byte_list) is no then
+            give back no
+        end
+        try
+            if bytes.text(byte_list) is text_value then
+                give back yes
+            end
+        catch error
+            give back no
+        end
+        give back no
+    end
+
+    to text_utf8_within_limit_impl(text_value, st)
+        // Enforce the UTF-8 byte cap without allocating a full byte copy of an
+        // oversized text value.  Chunks are at most 65536 characters (<=256
+        // KiB of UTF-8), and scanning stops as soon as the byte budget is crossed.
+        try
+            set st.tsr_tl_chars to shadow_text_length(text_value)
+            if st.tsr_tl_chars < 0 then
+                give back no
+            end
+            if st.tsr_tl_chars > MAX_SOURCE_BYTES then
+                give back no
+            end
+            set st.tsr_tl_total to 0
+            set st.tsr_tl_offset to 0
+            while st.tsr_tl_offset < st.tsr_tl_chars
+                set st.tsr_tl_remaining to st.tsr_tl_chars - st.tsr_tl_offset
+                set st.tsr_tl_chunk to 65536
+                if st.tsr_tl_remaining < st.tsr_tl_chunk then
+                    set st.tsr_tl_chunk to st.tsr_tl_remaining
+                end
+                set st.tsr_tl_part to text.slice(text_value, st.tsr_tl_offset, st.tsr_tl_chunk)
+                set st.tsr_tl_bytes to bytes.from_text(st.tsr_tl_part)
+                if shadow_is_list(st.tsr_tl_bytes) is no then
+                    give back no
+                end
+                if not (bytes.text(st.tsr_tl_bytes) is st.tsr_tl_part) then
+                    give back no
+                end
+                set st.tsr_tl_total to st.tsr_tl_total + shadow_len(st.tsr_tl_bytes)
+                if st.tsr_tl_total > MAX_SOURCE_BYTES then
+                    give back no
+                end
+                set st.tsr_tl_offset to st.tsr_tl_offset + st.tsr_tl_chunk
+            end
+            give back yes
+        catch error
+            give back no
+        end
+    end
+    to text_utf8_within_limit(text_value)
+        give back text_utf8_within_limit_impl(text_value, {tsr_tl_chars: nothing, tsr_tl_total: nothing, tsr_tl_offset: nothing, tsr_tl_remaining: nothing, tsr_tl_chunk: nothing, tsr_tl_part: nothing, tsr_tl_bytes: nothing})
+    end
+
+    to kind_valid_impl(kind, st)
+        give back kind_valid_mode_impl(kind, no, st)
+    end
+    to anonymous_kind_valid_impl(kind, st)
+        give back kind_valid_mode_impl(kind, yes, st)
+    end
+    to kind_valid_mode_impl(kind, allow_controls, st)
+        // Cheap text-shape + length gate before any full byte conversion.
+        set st.tsr_kv_has_graphic to no
+        set st.tsr_kv_len to shadow_text_length(kind)
+        if st.tsr_kv_len < 0 then
+            give back no
+        end
+        if st.tsr_kv_len is 0 then
+            give back no
+        end
+        if st.tsr_kv_len > MAX_KIND_LENGTH then
+            give back no
+        end
+        if shadow_is_text(kind) is no then
+            give back no
+        end
+        try
+            set st.tsr_kv_bytes to bytes.from_text(kind)
+        catch error
+            give back no
+        end
+        if shadow_is_list(st.tsr_kv_bytes) is no then
+            give back no
+        end
+        // Reject repaired/lossy text-to-byte conversion before scanning.
+        if text_roundtrip_valid(kind, st.tsr_kv_bytes) is no then
+            give back no
+        end
+        // Probe the canonical integer text policy once per kind instead of
+        // formatting/scanning every byte.  This keeps kind validation linear
+        // with a single per-kind gate on runtimes that canonicalize floats.
+        set st.tsr_kv_need_text to no
+        if (byte_canonical_text_valid(65.0) is no) or (byte_canonical_text_valid(0 - 0.0) is no) then
+            set st.tsr_kv_need_text to yes
+        end
+        // Decode and validate canonical UTF-8 in one pass so overlong
+        // encodings, UTF-16 surrogates, values above U+10FFFF, truncated
+        // scalars and non-numeric continuation positions all fail here.
+        set st.tsr_kv_blen to shadow_len(st.tsr_kv_bytes)
+        if st.tsr_kv_blen > MAX_KIND_LENGTH * 4 then
+            give back no
+        end
+        set st.tsr_kv_i to 0
+        while st.tsr_kv_i < st.tsr_kv_blen
+            set st.tsr_kv_b to st.tsr_kv_bytes[st.tsr_kv_i]
+            if byte_value_valid_gated_impl(st.tsr_kv_b, st.tsr_kv_need_text, st) is no then
+                give back no
+            end
+            if st.tsr_kv_b > 255 then
+                give back no
+            end
+            if st.tsr_kv_b < 128 then
+                set st.tsr_kv_cp to st.tsr_kv_b
+                set st.tsr_kv_i to st.tsr_kv_i + 1
+            else if (st.tsr_kv_b >= 194) and (st.tsr_kv_b <= 223) then
+                if st.tsr_kv_i + 1 >= st.tsr_kv_blen then
+                    give back no
+                end
+                set st.tsr_kv_b1 to st.tsr_kv_bytes[st.tsr_kv_i + 1]
+                if byte_value_valid_gated_impl(st.tsr_kv_b1, st.tsr_kv_need_text, st) is no then
+                    give back no
+                end
+                if (st.tsr_kv_b1 < 128) or (st.tsr_kv_b1 > 191) then
+                    give back no
+                end
+                set st.tsr_kv_cp to (st.tsr_kv_b - 192) * 64 + (st.tsr_kv_b1 - 128)
+                set st.tsr_kv_i to st.tsr_kv_i + 2
+            else if (st.tsr_kv_b >= 224) and (st.tsr_kv_b <= 239) then
+                if st.tsr_kv_i + 2 >= st.tsr_kv_blen then
+                    give back no
+                end
+                set st.tsr_kv_b1 to st.tsr_kv_bytes[st.tsr_kv_i + 1]
+                set st.tsr_kv_b2 to st.tsr_kv_bytes[st.tsr_kv_i + 2]
+                if byte_value_valid_gated_impl(st.tsr_kv_b1, st.tsr_kv_need_text, st) is no then
+                    give back no
+                end
+                if byte_value_valid_gated_impl(st.tsr_kv_b2, st.tsr_kv_need_text, st) is no then
+                    give back no
+                end
+                if (st.tsr_kv_b1 < 128) or (st.tsr_kv_b1 > 191) then
+                    give back no
+                end
+                if (st.tsr_kv_b2 < 128) or (st.tsr_kv_b2 > 191) then
+                    give back no
+                end
+                if st.tsr_kv_b is 224 then
+                    if st.tsr_kv_b1 < 160 then
+                        give back no
+                    end
+                else if st.tsr_kv_b is 237 then
+                    if st.tsr_kv_b1 > 159 then
+                        give back no
+                    end
+                end
+                set st.tsr_kv_cp to (st.tsr_kv_b - 224) * 4096 + (st.tsr_kv_b1 - 128) * 64 + (st.tsr_kv_b2 - 128)
+                set st.tsr_kv_i to st.tsr_kv_i + 3
+            else if (st.tsr_kv_b >= 240) and (st.tsr_kv_b <= 244) then
+                if st.tsr_kv_i + 3 >= st.tsr_kv_blen then
+                    give back no
+                end
+                set st.tsr_kv_b1 to st.tsr_kv_bytes[st.tsr_kv_i + 1]
+                set st.tsr_kv_b2 to st.tsr_kv_bytes[st.tsr_kv_i + 2]
+                set st.tsr_kv_b3 to st.tsr_kv_bytes[st.tsr_kv_i + 3]
+                if byte_value_valid_gated_impl(st.tsr_kv_b1, st.tsr_kv_need_text, st) is no then
+                    give back no
+                end
+                if byte_value_valid_gated_impl(st.tsr_kv_b2, st.tsr_kv_need_text, st) is no then
+                    give back no
+                end
+                if byte_value_valid_gated_impl(st.tsr_kv_b3, st.tsr_kv_need_text, st) is no then
+                    give back no
+                end
+                if (st.tsr_kv_b1 < 128) or (st.tsr_kv_b1 > 191) then
+                    give back no
+                end
+                if (st.tsr_kv_b2 < 128) or (st.tsr_kv_b2 > 191) then
+                    give back no
+                end
+                if (st.tsr_kv_b3 < 128) or (st.tsr_kv_b3 > 191) then
+                    give back no
+                end
+                if st.tsr_kv_b is 240 then
+                    if st.tsr_kv_b1 < 144 then
+                        give back no
+                    end
+                else if st.tsr_kv_b is 244 then
+                    if st.tsr_kv_b1 > 143 then
+                        give back no
+                    end
+                end
+                set st.tsr_kv_cp to (st.tsr_kv_b - 240) * 262144 + (st.tsr_kv_b1 - 128) * 16384 + (st.tsr_kv_b2 - 128) * 64 + (st.tsr_kv_b3 - 128)
+                set st.tsr_kv_i to st.tsr_kv_i + 4
+            else
+                give back no
+            end
+            // NUL is never a valid Tree-sitter token/identifier on this
+            // runtime.  Named/exported identifier kinds reject all C0/DEL/C1
+            // controls; anonymous grammar literals (for example "\n", "\t",
+            // "\r\n") may contain control characters when not mixed with
+            // graphic identifier characters.  Editor/display escaping is
+            // provided by escape_kind_display at the presentation boundary.
+            if st.tsr_kv_cp is 0 then
+                give back no
+            end
+            if (st.tsr_kv_cp < 32) or ((st.tsr_kv_cp >= 127) and (st.tsr_kv_cp <= 159)) then
+                if allow_controls is no then
+                    give back no
+                end
+                if st.tsr_kv_has_graphic is yes then
+                    give back no
+                end
+            else if st.tsr_kv_cp >= 33 then
+                set st.tsr_kv_has_graphic to yes
+            end
+            // Complete Unicode General_Category Cf format-control and bidi
+            // control rejection (Trojan-Source / invisible-identifier class).
+            // C0/C1/DEL and line/paragraph separators are already rejected above.
+            if st.tsr_kv_cp is 173 then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 1536) and (st.tsr_kv_cp <= 1541) then
+                give back no
+            end
+            if st.tsr_kv_cp is 1564 then
+                give back no
+            end
+            if st.tsr_kv_cp is 1757 then
+                give back no
+            end
+            if st.tsr_kv_cp is 1807 then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 2192) and (st.tsr_kv_cp <= 2193) then
+                give back no
+            end
+            if st.tsr_kv_cp is 2274 then
+                give back no
+            end
+            if st.tsr_kv_cp is 6158 then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 8203) and (st.tsr_kv_cp <= 8207) then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 8232) and (st.tsr_kv_cp <= 8238) then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 8288) and (st.tsr_kv_cp <= 8303) then
+                give back no
+            end
+            if st.tsr_kv_cp is 65279 then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 65529) and (st.tsr_kv_cp <= 65533) then
+                give back no
+            end
+            if st.tsr_kv_cp is 69821 then
+                give back no
+            end
+            if st.tsr_kv_cp is 69837 then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 78896) and (st.tsr_kv_cp <= 78933) then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 113824) and (st.tsr_kv_cp <= 113827) then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 119155) and (st.tsr_kv_cp <= 119162) then
+                give back no
+            end
+            if st.tsr_kv_cp is 917505 then
+                give back no
+            end
+            if (st.tsr_kv_cp >= 917536) and (st.tsr_kv_cp <= 917631) then
+                give back no
+            end
+        end
+        give back yes
+    end
+    to kind_valid(kind)
+        give back kind_valid_impl(kind, {tsr_kv_len: nothing, tsr_kv_bytes: nothing, tsr_kv_need_text: nothing, tsr_kv_blen: nothing, tsr_kv_i: nothing, tsr_kv_b: nothing, tsr_kv_b1: nothing, tsr_kv_b2: nothing, tsr_kv_b3: nothing, tsr_kv_cp: nothing, tsr_kv_has_graphic: nothing})
+    end
+    to anonymous_kind_valid(kind)
+        give back anonymous_kind_valid_impl(kind, {tsr_kv_len: nothing, tsr_kv_bytes: nothing, tsr_kv_need_text: nothing, tsr_kv_blen: nothing, tsr_kv_i: nothing, tsr_kv_b: nothing, tsr_kv_b1: nothing, tsr_kv_b2: nothing, tsr_kv_b3: nothing, tsr_kv_cp: nothing, tsr_kv_has_graphic: nothing})
+    end
+    to kind_valid_for_named(kind, named)
+        if named is yes then
+            give back kind_valid(kind)
+        end
+        if named is no then
+            give back anonymous_kind_valid(kind)
+        end
+        give back no
+    end
+    to ascii_char_code_impl(ch, st)
+        if shadow_is_text(ch) is no then
+            give back -1
+        end
+        if shadow_text_length(ch) is not 1 then
+            give back -1
+        end
+        try
+            set st.tsr_acc_bytes to bytes.from_text(ch)
+        catch error
+            give back -1
+        end
+        if shadow_is_list(st.tsr_acc_bytes) is no then
+            give back -1
+        end
+        if shadow_len(st.tsr_acc_bytes) is not 1 then
+            give back -1
+        end
+        give back st.tsr_acc_bytes[0]
+    end
+    to ascii_char_code(ch)
+        give back ascii_char_code_impl(ch, {tsr_acc_bytes: nothing})
+    end
+    to ascii_ident_start(ch)
+        set ascii_char_c to ascii_char_code(ch)
+        if ch is "_" then
+            give back yes
+        end
+        if ((ascii_char_c >= 97) and (ascii_char_c <= 122)) or ((ascii_char_c >= 65) and (ascii_char_c <= 90)) then
+            give back yes
+        end
+        give back no
+    end
+    to ascii_digit(ch)
+        set ascii_char_d to ascii_char_code(ch)
+        if (ascii_char_d >= 48) and (ascii_char_d <= 57) then
+            give back yes
+        end
+        give back no
+    end
+    to field_valid_impl(field_text, st)
+        if shadow_is_text(field_text) is no then
+            give back no
+        end
+        set st.tsr_fv_len to shadow_text_length(field_text)
+        if st.tsr_fv_len < 1 then
+            give back no
+        end
+        if st.tsr_fv_len > MAX_KIND_LENGTH then
+            give back no
+        end
+        set st.tsr_fv_i to 0
+        while st.tsr_fv_i < st.tsr_fv_len
+            set st.tsr_fv_ch to text.slice(field_text, st.tsr_fv_i, 1)
+            if st.tsr_fv_i is 0 then
+                if ascii_ident_start(st.tsr_fv_ch) is no then
+                    give back no
+                end
+            else
+                if (ascii_ident_start(st.tsr_fv_ch) is no) and (ascii_digit(st.tsr_fv_ch) is no) then
+                    give back no
+                end
+            end
+            set st.tsr_fv_i to st.tsr_fv_i + 1
+        end
+        give back yes
+    end
+    to field_valid(field_text)
+        give back field_valid_impl(field_text, {tsr_fv_len: nothing, tsr_fv_i: nothing, tsr_fv_ch: nothing})
+    end
+    to hex_digit(n)
+        give back text.slice("0123456789abcdef", n, 1)
+    end
+    to escape_kind_display_impl(kind, st)
+        // Presentation-only escaping: parse-tree kinds may contain grammar
+        // controls (for example an anonymous newline token).  Editors render
+        // them through this helper instead of rejecting the parse tree.
+        set st.tsr_ekd_out to ""
+        if shadow_is_text(kind) is no then
+            give back ""
+        end
+        set st.tsr_ekd_len to shadow_text_length(kind)
+        if st.tsr_ekd_len < 0 then
+            give back ""
+        end
+        if st.tsr_ekd_len > MAX_KIND_LENGTH then
+            give back ""
+        end
+        set st.tsr_ekd_i to 0
+        while st.tsr_ekd_i < st.tsr_ekd_len
+            set st.tsr_ekd_ch to text.slice(kind, st.tsr_ekd_i, 1)
+            if st.tsr_ekd_ch is "\n" then
+                set st.tsr_ekd_ch to "\\n"
+            else if st.tsr_ekd_ch is "\r" then
+                set st.tsr_ekd_ch to "\\r"
+            else if st.tsr_ekd_ch is "\t" then
+                set st.tsr_ekd_ch to "\\t"
+            else
+                set st.tsr_ekd_bytes to bytes.from_text(st.tsr_ekd_ch)
+                if shadow_is_list(st.tsr_ekd_bytes) is yes then
+                    if shadow_len(st.tsr_ekd_bytes) is 1 then
+                        if st.tsr_ekd_bytes[0] < 32 then
+                            set st.tsr_ekd_ch to "\\x" + hex_digit(math.floor(st.tsr_ekd_bytes[0] / 16)) + hex_digit(st.tsr_ekd_bytes[0] % 16)
+                        else if (st.tsr_ekd_bytes[0] >= 127) and (st.tsr_ekd_bytes[0] <= 159) then
+                            set st.tsr_ekd_ch to "\\u00" + hex_digit(math.floor(st.tsr_ekd_bytes[0] / 16)) + hex_digit(st.tsr_ekd_bytes[0] % 16)
+                        end
+                    end
+                end
+            end
+            set st.tsr_ekd_out to st.tsr_ekd_out + st.tsr_ekd_ch
+            set st.tsr_ekd_i to st.tsr_ekd_i + 1
+        end
+        give back st.tsr_ekd_out
+    end
+    to escape_kind_display(kind)
+        give back escape_kind_display_impl(kind, {tsr_ekd_out: nothing, tsr_ekd_len: nothing, tsr_ekd_i: nothing, tsr_ekd_ch: nothing, tsr_ekd_bytes: nothing})
+    end
+    to copy_node_fill(n, tsr_cn_out)
+        if not (n.depth is nothing) then
+            set tsr_cn_out.depth to n.depth
+        end
+        if not (n.parent is nothing) then
+            set tsr_cn_out.parent to n.parent
+        end
+        if not (n.field is nothing) then
+            set tsr_cn_out.field to n.field
+        end
+        give back tsr_cn_out
+    end
+    to copy_node(n)
+        if shadow_is_record(n) is no then
+            give back n
+        end
+        give back copy_node_fill(n, {
+            id: n.id,
+            kind: n.kind,
+            named: n.named,
+            start_byte: n.start_byte,
+            end_byte: n.end_byte
+        })
+    end
+    to node_projection_depth(tsr_np_base, tsr_np_depth)
+        set tsr_np_base.depth to tsr_np_depth
+        give back tsr_np_base
+    end
+    to node_projection_parent(tsr_np_base, tsr_np_parent)
+        set tsr_np_base.parent to tsr_np_parent
+        give back tsr_np_base
+    end
+    to node_projection_field(tsr_np_base, tsr_np_field)
+        set tsr_np_base.field to tsr_np_field
+        give back tsr_np_base
+    end
+    to node_record_exact_impl(candidate, st)
+        // Scalar-first schema validation.  Every known field is type/range
+        // checked before any record equality runs, so nested or cyclic
+        // payloads in id/kind/named/start_byte/end_byte/depth are rejected
+        // without ever being traversed by structural equality.
+        if shadow_is_record(candidate) is no then
+            give back no
+        end
+        if (candidate.id is nothing) or (candidate.kind is nothing) or (candidate.named is nothing) or (candidate.start_byte is nothing) or (candidate.end_byte is nothing) then
+            give back no
+        end
+        if not (candidate.named is yes) and not (candidate.named is no) then
+            give back no
+        end
+        if whole_nonnegative(candidate.id) is no then
+            give back no
+        end
+        if st.tsr_node_kind_checked is no then
+            if kind_valid_for_named(candidate.kind, candidate.named) is no then
+                give back no
+            end
+        end
+        if whole_nonnegative(candidate.start_byte) is no then
+            give back no
+        end
+        if whole_nonnegative(candidate.end_byte) is no then
+            give back no
+        end
+        if candidate.start_byte > candidate.end_byte then
+            give back no
+        end
+        if not (candidate.depth is nothing) then
+            if whole_nonnegative(candidate.depth) is no then
+                give back no
+            end
+        end
+        if not (candidate.parent is nothing) then
+            if whole_nonnegative(candidate.parent) is no then
+                give back no
+            end
+        end
+        if not (candidate.field is nothing) then
+            if field_valid(candidate.field) is no then
+                give back no
+            end
+        end
+        set st.tsr_nex_proj to {
+            id: candidate.id,
+            kind: candidate.kind,
+            named: candidate.named,
+            start_byte: candidate.start_byte,
+            end_byte: candidate.end_byte
+        }
+        if not (candidate.depth is nothing) then
+            set st.tsr_nex_proj to node_projection_depth(st.tsr_nex_proj, candidate.depth)
+        end
+        if not (candidate.parent is nothing) then
+            set st.tsr_nex_proj to node_projection_parent(st.tsr_nex_proj, candidate.parent)
+        end
+        if not (candidate.field is nothing) then
+            set st.tsr_nex_proj to node_projection_field(st.tsr_nex_proj, candidate.field)
+        end
+        give back candidate is st.tsr_nex_proj
+    end
+    to node_record_exact(candidate)
+        give back node_record_exact_impl(candidate, {tsr_nex_proj: nothing, tsr_node_kind_checked: no})
+    end
+    to pattern_any_exact_impl(candidate, st)
+        if candidate.tag is nothing then
+            give back no
+        end
+        set st.tsr_schema_proj to {tag: candidate.tag}
+        give back candidate is st.tsr_schema_proj
+    end
+    to pattern_any_exact(candidate)
+        give back pattern_any_exact_impl(candidate, {tsr_schema_proj: nothing})
+    end
+    to pattern_leaf_exact_impl(candidate, st)
+        if (candidate.tag is nothing) or (candidate.kind is nothing) then
+            give back no
+        end
+        set st.tsr_schema_proj to {tag: candidate.tag, kind: candidate.kind}
+        give back candidate is st.tsr_schema_proj
+    end
+    to pattern_leaf_exact(candidate)
+        give back pattern_leaf_exact_impl(candidate, {tsr_schema_proj: nothing})
+    end
+    to pattern_composite_exact_impl(candidate, st)
+        if (candidate.tag is nothing) or (candidate.left is nothing) or (candidate.right is nothing) then
+            give back no
+        end
+        set st.tsr_schema_proj to {tag: candidate.tag, left: candidate.left, right: candidate.right}
+        give back candidate is st.tsr_schema_proj
+    end
+    to pattern_composite_exact(candidate)
+        give back pattern_composite_exact_impl(candidate, {tsr_schema_proj: nothing})
+    end
+    to tree_projection_source(tsr_tp_base, tsr_tp_value)
+        set tsr_tp_base.source to tsr_tp_value
+        give back tsr_tp_base
+    end
+    to tree_projection_source_bytes(tsr_tp_base, tsr_tp_value)
+        set tsr_tp_base.source_bytes to tsr_tp_value
+        give back tsr_tp_base
+    end
+    to tree_projection_source_text(tsr_tp_base, tsr_tp_value)
+        set tsr_tp_base.source_text to tsr_tp_value
+        give back tsr_tp_base
+    end
+    to tree_projection_source_length(tsr_tp_base, tsr_tp_value)
+        set tsr_tp_base.source_length to tsr_tp_value
+        give back tsr_tp_base
+    end
+    to tree_record_exact_impl(syntax_tree, st)
+        // Bounded lexical schema probe for tree-known keys.  Optional fields
+        // are added only when non-nothing; explicit `field: nothing` remains
+        // an extra key in the final key-set comparison.  All metadata values
+        // have already been validated by tree_valid_impl before equality.
+        if syntax_tree.nodes is nothing then
+            give back no
+        end
+        set st.tsr_schema_proj to {nodes: syntax_tree.nodes}
+        if not (syntax_tree.source is nothing) then
+            set st.tsr_schema_proj to tree_projection_source(st.tsr_schema_proj, syntax_tree.source)
+        end
+        if not (syntax_tree.source_bytes is nothing) then
+            set st.tsr_schema_proj to tree_projection_source_bytes(st.tsr_schema_proj, syntax_tree.source_bytes)
+        end
+        if not (syntax_tree.source_text is nothing) then
+            set st.tsr_schema_proj to tree_projection_source_text(st.tsr_schema_proj, syntax_tree.source_text)
+        end
+        if not (syntax_tree.source_length is nothing) then
+            set st.tsr_schema_proj to tree_projection_source_length(st.tsr_schema_proj, syntax_tree.source_length)
+        end
+        give back syntax_tree is st.tsr_schema_proj
+    end
+    to tree_record_exact(syntax_tree)
+        give back tree_record_exact_impl(syntax_tree, {tsr_schema_proj: nothing})
+    end
+    to node(id, kind, named, start_byte, end_byte)
+        give back {
+            id: id,
+            kind: kind,
+            named: named,
+            start_byte: start_byte,
+            end_byte: end_byte
+        }
+    end
+
+    to node_with_relations_fill(tsr_nwr_out, parent, field)
+        if not (parent is nothing) then
+            set tsr_nwr_out.parent to parent
+        end
+        if not (field is nothing) then
+            set tsr_nwr_out.field to field
+        end
+        give back tsr_nwr_out
+    end
+    to node_with_relations(id, kind, named, start_byte, end_byte, parent, field)
+        give back node_with_relations_fill({
+            id: id,
+            kind: kind,
+            named: named,
+            start_byte: start_byte,
+            end_byte: end_byte
+        }, parent, field)
+    end
+
+    to tree_impl(nodes, source, st)
+        set st.tsr_tree_nodes to nodes
+        if shadow_is_list(nodes) is yes then
+            if shadow_len(nodes) > MAX_TREE_NODES then
+                // Reject before copying an adversarial oversized node list.
+                set st.tsr_tree_nodes to {invalid: "tree node limit exceeded"}
+            else
+                // Projecting extra/missing fields would silently sanitize
+                // malformed records that literal tree_valid rejects.  Reject
+                // schema violations first so constructor/validator agree.
+                set st.tsr_tree_invalid_nodes to list.filter(nodes, to (tsr_tree_item)
+                    if shadow_is_record(tsr_tree_item) is no then
+                        give back yes
+                    end
+                    // Scalar-first schema check rejects nested/cyclic payloads
+                    // before any record equality runs.
+                    if node_record_exact(tsr_tree_item) is no then
+                        give back yes
+                    end
+                    give back no
+                end)
+                if shadow_len(st.tsr_tree_invalid_nodes) > 0 then
+                    set st.tsr_tree_nodes to {invalid: "node schema invalid"}
+                else
+                    set st.tsr_tree_nodes to list.map(nodes, to (tsr_tree_item) give back copy_node(tsr_tree_item) end)
+                end
+            end
+        end
+        set st.tsr_tree_source to source
+        if shadow_is_list(source) is yes then
+            if shadow_len(source) > MAX_SOURCE_BYTES then
+                // Reject before copying an adversarial oversized byte list.
+                set st.tsr_tree_source to {invalid: "source byte limit exceeded"}
+            else
+                // Snapshot byte lists without per-element closure calls.
+                set st.tsr_tree_source to shadow_list_copy(source)
+            end
+        else
+            // Text-shape + chunked byte gate before any full byte conversion.
+            set st.tsr_tree_text_len to shadow_text_length(source)
+            if st.tsr_tree_text_len >= 0 then
+                if st.tsr_tree_text_len > MAX_SOURCE_BYTES then
+                    set st.tsr_tree_source to {invalid: "source byte limit exceeded"}
+                else if text_utf8_within_limit(source) is no then
+                    set st.tsr_tree_source to {invalid: "source byte limit exceeded"}
+                end
+            end
+        end
+        // Omit absent source metadata instead of materializing `source:
+        // nothing`: known metadata keys explicitly set to nothing are rejected
+        // fail-closed by tree_valid, while source-free trees remain valid.
+        if source is nothing then
+            give back {nodes: st.tsr_tree_nodes}
+        end
+        give back {nodes: st.tsr_tree_nodes, source: st.tsr_tree_source}
+    end
+    to tree(nodes, source)
+        give back tree_impl(nodes, source, {tsr_tree_nodes: nothing, tsr_tree_source: nothing, tsr_tree_text_len: nothing, tsr_tree_invalid_nodes: nothing})
+    end
+
+    to tree_with_source(nodes, source)
+        give back tree(nodes, source)
+    end
+
+    to any_pattern()
+        give back {tag: PATTERN_ANY}
+    end
+
+    to named_pattern(kind)
+        give back {tag: PATTERN_NAMED, kind: kind}
+    end
+
+    to anonymous_pattern(kind)
+        give back {tag: PATTERN_ANONYMOUS, kind: kind}
+    end
+
+    to both_pattern(left, right)
+        give back {tag: PATTERN_BOTH, left: left, right: right}
+    end
+
+    to either_pattern(left, right)
+        give back {tag: PATTERN_EITHER, left: left, right: right}
+    end
+
+    to span_valid_impl(candidate, st)
+        if shadow_is_record(candidate) is no then
+            give back no
+        end
+        set st.tsr_span_start to candidate.start_byte
+        set st.tsr_span_end to candidate.end_byte
+        if whole_nonnegative(st.tsr_span_start) is no then
+            give back no
+        end
+        if whole_nonnegative(st.tsr_span_end) is no then
+            give back no
+        end
+        if st.tsr_span_end > MAX_BYTE_OFFSET then
+            give back no
+        end
+        if st.tsr_span_start <= st.tsr_span_end then
+            give back yes
+        end
+        give back no
+    end
+    to span_valid(candidate)
+        give back span_valid_impl(candidate, {tsr_span_start: nothing, tsr_span_end: nothing})
+    end
+
+    to node_valid_tail_impl(candidate, st)
+        // Callers (tree_valid and node_valid_impl) already established that
+        // candidate is a record.  Validate every scalar field (including kind)
+        // before the lexical exact-schema identity check so adversarial nested
+        // payloads are rejected without being traversed by equality.  This
+        // fragment also works when called directly because it validates the
+        // complete scalar/kind invariant itself.
+        if whole_nonnegative(candidate.id) is no then
+            give back no
+        end
+        if not (candidate.depth is nothing) then
+            if whole_nonnegative(candidate.depth) is no then
+                give back no
+            end
+        end
+        if not (candidate.parent is nothing) then
+            if whole_nonnegative(candidate.parent) is no then
+                give back no
+            end
+        end
+        if not (candidate.field is nothing) then
+            if field_valid(candidate.field) is no then
+                give back no
+            end
+        end
+        set st.tsr_node_named to candidate.named
+        if not (st.tsr_node_named is yes) and not (st.tsr_node_named is no) then
+            give back no
+        end
+        if st.tsr_node_kind_checked is no then
+            if kind_valid_for_named(candidate.kind, st.tsr_node_named) is no then
+                give back no
+            end
+        end
+        set st.tsr_span_start to candidate.start_byte
+        set st.tsr_span_end to candidate.end_byte
+        if whole_nonnegative(st.tsr_span_start) is no then
+            give back no
+        end
+        if whole_nonnegative(st.tsr_span_end) is no then
+            give back no
+        end
+        if st.tsr_span_start > st.tsr_span_end then
+            give back no
+        end
+        if node_record_exact_impl(candidate, {tsr_nex_proj: nothing, tsr_node_kind_checked: yes}) is no then
+            give back no
+        end
+        give back yes
+    end
+    to node_valid_impl(candidate, st)
+        if shadow_is_record(candidate) is no then
+            give back no
+        end
+        set st.tsr_node_kind_checked to no
+        give back node_valid_tail_impl(candidate, st)
+    end
+    to node_valid(candidate)
+        give back node_valid_impl(candidate, {tsr_node_kind: nothing, tsr_node_named: nothing, tsr_node_kind_checked: nothing})
+    end
+
+    to pattern_valid_impl(pattern, st)
+        if shadow_is_record(pattern) is no then
+            give back no
+        end
+        // Bounded iterative walk. Cycles/self-references and adversarial DAG
+        // explosion are rejected by explicit depth/node budgets (no hang).
+        // Exact key-set identity checks are deferred until after this bounded
+        // pass, so equality only runs on already-bounded validated subtrees.
+        set st.tsr_pv_stack to {p: pattern, d: 0, next: nothing}
+        set st.tsr_pv_checks to nothing
+        set st.tsr_pv_seen_count to 0
+        while not (st.tsr_pv_stack is nothing)
+            set st.tsr_pv_item to st.tsr_pv_stack
+            set st.tsr_pv_stack to st.tsr_pv_item.next
+            set st.tsr_pv_depth to st.tsr_pv_item.d
+            if st.tsr_pv_depth > MAX_PATTERN_DEPTH then
+                give back no
+            end
+            set st.tsr_pv_seen_count to st.tsr_pv_seen_count + 1
+            if st.tsr_pv_seen_count > MAX_PATTERN_NODES then
+                give back no
+            end
+            set st.tsr_pv_p to st.tsr_pv_item.p
+            if shadow_is_record(st.tsr_pv_p) is no then
+                give back no
+            end
+            set st.tsr_pv_tag to st.tsr_pv_p.tag
+            if st.tsr_pv_tag is PATTERN_ANY then
+                // Leaf tag validated; exact schema checked after bounded pass.
+            else if (st.tsr_pv_tag is PATTERN_NAMED) or (st.tsr_pv_tag is PATTERN_ANONYMOUS) then
+                set st.tsr_pv_kind to st.tsr_pv_p.kind
+                if st.tsr_pv_tag is PATTERN_NAMED then
+                    if kind_valid(st.tsr_pv_kind) is no then
+                        give back no
+                    end
+                else
+                    if anonymous_kind_valid(st.tsr_pv_kind) is no then
+                        give back no
+                    end
+                end
+            else if (st.tsr_pv_tag is PATTERN_BOTH) or (st.tsr_pv_tag is PATTERN_EITHER) then
+                set st.tsr_pv_left to st.tsr_pv_p.left
+                set st.tsr_pv_right to st.tsr_pv_p.right
+                if shadow_is_record(st.tsr_pv_left) is no then
+                    give back no
+                end
+                if shadow_is_record(st.tsr_pv_right) is no then
+                    give back no
+                end
+                // Cycles, including direct self-references if a runtime permits
+                // them, are bounded by the explicit depth/node budgets before
+                // any record identity comparison runs.
+                // LIFO order matches right-first traversal of the prior stack.
+                set st.tsr_pv_stack to {p: st.tsr_pv_right, d: st.tsr_pv_depth + 1, next: {p: st.tsr_pv_left, d: st.tsr_pv_depth + 1, next: st.tsr_pv_stack}}
+            else
+                give back no
+            end
+            set st.tsr_pv_checks to {p: st.tsr_pv_p, next: st.tsr_pv_checks}
+        end
+        // Second pass: bounded subtrees only; reject unknown/missing fields.
+        while not (st.tsr_pv_checks is nothing)
+            set st.tsr_pv_item to st.tsr_pv_checks
+            set st.tsr_pv_checks to st.tsr_pv_item.next
+            set st.tsr_pv_p to st.tsr_pv_item.p
+            set st.tsr_pv_tag to st.tsr_pv_p.tag
+            if st.tsr_pv_tag is PATTERN_ANY then
+                if pattern_any_exact(st.tsr_pv_p) is no then
+                    give back no
+                end
+            else if (st.tsr_pv_tag is PATTERN_NAMED) or (st.tsr_pv_tag is PATTERN_ANONYMOUS) then
+                if pattern_leaf_exact(st.tsr_pv_p) is no then
+                    give back no
+                end
+            else if (st.tsr_pv_tag is PATTERN_BOTH) or (st.tsr_pv_tag is PATTERN_EITHER) then
+                if pattern_composite_exact(st.tsr_pv_p) is no then
+                    give back no
+                end
+            else
+                give back no
+            end
+        end
+        give back yes
+    end
+    to pattern_valid(pattern)
+        give back pattern_valid_impl(pattern, {tsr_pv_stack: nothing, tsr_pv_checks: nothing, tsr_pv_seen_count: nothing, tsr_pv_last: nothing, tsr_pv_item: nothing, tsr_pv_depth: nothing, tsr_pv_p: nothing, tsr_pv_tag: nothing, tsr_pv_kind: nothing, tsr_pv_left: nothing, tsr_pv_right: nothing})
+    end
+
+    to pattern_work_size_impl(pattern, st, tsr_pv_stack)
+        // Count the multiply-expanded pattern nodes using the same iterative
+        // budgets as pattern_valid.  Returns -1 for malformed/oversized input.
+        if shadow_is_record(pattern) is no then
+            give back -1
+        end
+        set tsr_pv_stack to {p: pattern, d: 0, next: nothing}
+        set st.tsr_pv_seen_count to 0
+        while not (tsr_pv_stack is nothing)
+            set st.tsr_pv_item to tsr_pv_stack
+            set tsr_pv_stack to st.tsr_pv_item.next
+            set st.tsr_pv_depth to st.tsr_pv_item.d
+            if st.tsr_pv_depth > MAX_PATTERN_DEPTH then
+                give back -1
+            end
+            set st.tsr_pv_seen_count to st.tsr_pv_seen_count + 1
+            if st.tsr_pv_seen_count > MAX_PATTERN_NODES then
+                give back -1
+            end
+            set st.tsr_pv_p to st.tsr_pv_item.p
+            if shadow_is_record(st.tsr_pv_p) is no then
+                give back -1
+            end
+            set st.tsr_pv_tag to st.tsr_pv_p.tag
+            if st.tsr_pv_tag is PATTERN_ANY then
+                // Leaf.
+            else if (st.tsr_pv_tag is PATTERN_NAMED) or (st.tsr_pv_tag is PATTERN_ANONYMOUS) then
+                // Leaf.
+            else if (st.tsr_pv_tag is PATTERN_BOTH) or (st.tsr_pv_tag is PATTERN_EITHER) then
+                set st.tsr_pv_left to st.tsr_pv_p.left
+                set st.tsr_pv_right to st.tsr_pv_p.right
+                if (shadow_is_record(st.tsr_pv_left) is no) or (shadow_is_record(st.tsr_pv_right) is no) then
+                    give back -1
+                end
+                // LIFO order matches right-first traversal of the prior stack.
+                set tsr_pv_stack to {p: st.tsr_pv_right, d: st.tsr_pv_depth + 1, next: {p: st.tsr_pv_left, d: st.tsr_pv_depth + 1, next: tsr_pv_stack}}
+            else
+                give back -1
+            end
+        end
+        give back st.tsr_pv_seen_count
+    end
+
+    to eval_pattern_loop_eval_limited_impl(root, node, st, max_work, tsr_ep_frames_acc, tsr_ep_values_acc, tsr_ep_vprev_acc)
+        // Prevalidated bounded evaluator.  All public entry points validate the
+        // complete pattern (including short-circuited branches) and node once
+        // before calling this routine; query prevalidates once for all nodes.
+        // Both stacks are linked records so every push/pop is O(1) without
+        // relying on caller-shadowable list append helpers.  Each step charges
+        // one unit against max_work; a pattern is bounded by MAX_PATTERN_NODES.
+        set st.tsr_ep_frame to {p: root, d: 0, state: 0, next: nothing}
+        set st.tsr_ep_value to nothing
+        set st.tsr_ep_visited to 0
+        set st.tsr_ep_work to 0
+        while not (st.tsr_ep_frame is nothing)
+            set st.tsr_ep_work to st.tsr_ep_work + 1
+            if st.tsr_ep_work > max_work then
+                shadow_reject("TreeSitterRedblue: query work budget exceeded")
+            end
+            set st.tsr_ep_cur to st.tsr_ep_frame
+            set st.tsr_ep_frame to st.tsr_ep_cur.next
+            set st.tsr_ep_depth to st.tsr_ep_cur.d
+            if st.tsr_ep_depth > MAX_PATTERN_DEPTH then
+                shadow_reject("TreeSitterRedblue: pattern exceeds maximum depth")
+            end
+            if st.tsr_ep_cur.state is 0 then
+                set st.tsr_ep_visited to st.tsr_ep_visited + 1
+                if st.tsr_ep_visited > MAX_PATTERN_NODES then
+                    shadow_reject("TreeSitterRedblue: pattern exceeds evaluation node budget")
+                end
+                set st.tsr_ep_p to st.tsr_ep_cur.p
+                if shadow_is_record(st.tsr_ep_p) is no then
+                    shadow_reject("TreeSitterRedblue: invalid pattern node")
+                end
+                set st.tsr_ep_tag to st.tsr_ep_p.tag
+                if st.tsr_ep_tag is PATTERN_ANY then
+                    set st.tsr_ep_value to {v: yes, next: st.tsr_ep_value}
+                else if st.tsr_ep_tag is PATTERN_NAMED then
+                    set st.tsr_ep_kind to st.tsr_ep_p.kind
+                    if (node.named is yes) and (node.kind is st.tsr_ep_kind) then
+                        set st.tsr_ep_value to {v: yes, next: st.tsr_ep_value}
+                    else
+                        set st.tsr_ep_value to {v: no, next: st.tsr_ep_value}
+                    end
+                else if st.tsr_ep_tag is PATTERN_ANONYMOUS then
+                    set st.tsr_ep_kind to st.tsr_ep_p.kind
+                    if (node.named is no) and (node.kind is st.tsr_ep_kind) then
+                        set st.tsr_ep_value to {v: yes, next: st.tsr_ep_value}
+                    else
+                        set st.tsr_ep_value to {v: no, next: st.tsr_ep_value}
+                    end
+                else if st.tsr_ep_tag is PATTERN_BOTH then
+                    if (shadow_is_record(st.tsr_ep_p.left) is no) or (shadow_is_record(st.tsr_ep_p.right) is no) then
+                        shadow_reject("TreeSitterRedblue: invalid pattern node")
+                    end
+                    // No record equality here: cyclic references, if the runtime
+                    // permits them, hit the depth/node budgets below.
+                    set st.tsr_ep_frame to {p: st.tsr_ep_p, d: st.tsr_ep_depth, state: 1, next: st.tsr_ep_frame}
+                    set st.tsr_ep_frame to {p: st.tsr_ep_p.left, d: st.tsr_ep_depth + 1, state: 0, next: st.tsr_ep_frame}
+                else if st.tsr_ep_tag is PATTERN_EITHER then
+                    if (shadow_is_record(st.tsr_ep_p.left) is no) or (shadow_is_record(st.tsr_ep_p.right) is no) then
+                        shadow_reject("TreeSitterRedblue: invalid pattern node")
+                    end
+                    set st.tsr_ep_frame to {p: st.tsr_ep_p, d: st.tsr_ep_depth, state: 2, next: st.tsr_ep_frame}
+                    set st.tsr_ep_frame to {p: st.tsr_ep_p.left, d: st.tsr_ep_depth + 1, state: 0, next: st.tsr_ep_frame}
+                else
+                    shadow_reject("TreeSitterRedblue: unknown pattern tag")
+                end
+            else if st.tsr_ep_cur.state is 1 then
+                if st.tsr_ep_value is nothing then
+                    shadow_reject("TreeSitterRedblue: malformed pattern evaluation")
+                end
+                set st.tsr_ep_left_result to st.tsr_ep_value.v
+                set st.tsr_ep_value to st.tsr_ep_value.next
+                if st.tsr_ep_left_result is no then
+                    set st.tsr_ep_value to {v: no, next: st.tsr_ep_value}
+                else
+                    set st.tsr_ep_frame to {p: st.tsr_ep_cur.p.right, d: st.tsr_ep_depth + 1, state: 0, next: st.tsr_ep_frame}
+                end
+            else if st.tsr_ep_cur.state is 2 then
+                if st.tsr_ep_value is nothing then
+                    shadow_reject("TreeSitterRedblue: malformed pattern evaluation")
+                end
+                set st.tsr_ep_left_result to st.tsr_ep_value.v
+                set st.tsr_ep_value to st.tsr_ep_value.next
+                if st.tsr_ep_left_result is yes then
+                    set st.tsr_ep_value to {v: yes, next: st.tsr_ep_value}
+                else
+                    set st.tsr_ep_frame to {p: st.tsr_ep_cur.p.right, d: st.tsr_ep_depth + 1, state: 0, next: st.tsr_ep_frame}
+                end
+            else
+                shadow_reject("TreeSitterRedblue: invalid pattern evaluation state")
+            end
+        end
+        if (st.tsr_ep_value is nothing) or (not (st.tsr_ep_value.next is nothing)) then
+            shadow_reject("TreeSitterRedblue: malformed pattern evaluation")
+        end
+        give back {value: st.tsr_ep_value.v, work: st.tsr_ep_work}
+    end
+
+    to eval_pattern_work_value(result)
+        give back result.value
+    end
+    to eval_pattern_loop_eval_impl(root, node, st)
+        give back eval_pattern_work_value(eval_pattern_loop_eval_limited_impl(root, node, st, MAX_QUERY_WORK, nothing, nothing, nothing))
+    end
+
+    to eval_pattern_loop_body_impl(root, node, st)
+        // Internal prevalidated evaluator; exported wrappers validate first.
+        give back eval_pattern_loop_eval_impl(root, node, st)
+    end
+
+    to eval_pattern_loop_body(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_loop_bounded(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_loop_validated(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_loop_core(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_loop(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_prevalidated(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_validated(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_unchecked(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern_core(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to eval_pattern(root, node)
+        if pattern_valid(root) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(root, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to matches(pattern, node)
+        if pattern_valid(pattern) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if node_valid(node) is no then
+            shadow_reject("TreeSitterRedblue: invalid node")
+        end
+        give back eval_pattern_loop_eval_impl(pattern, node, {tsr_ep_frames_acc: nothing, tsr_ep_top: nothing, tsr_ep_values_acc: nothing, tsr_ep_vprev_acc: nothing, tsr_ep_vtop: nothing, tsr_ep_visited: nothing, tsr_ep_frame: nothing, tsr_ep_depth: nothing, tsr_ep_p: nothing, tsr_ep_tag: nothing, tsr_ep_kind: nothing, tsr_ep_left_result: nothing, tsr_ep_work: nothing})
+    end
+
+    to utf8_continuation(byte_value)
+        if byte_value_valid(byte_value) is no then
+            give back no
+        end
+        if byte_value < 128 then
+            give back no
+        end
+        if byte_value > 191 then
+            give back no
+        end
+        give back yes
+    end
+
+    to utf8_valid_bytes_impl(byte_list, st)
+        if shadow_is_list(byte_list) is no then
+            give back no
+        end
+        set st.tsr_uv_len to shadow_len(byte_list)
+        if st.tsr_uv_len > MAX_SOURCE_BYTES then
+            give back no
+        end
+        set st.tsr_uv_i to 0
+        // Detect whether this runtime can render integral floats with a
+        // non-canonical spelling ("65.0" / "-0.0").  When it can, enforce the
+        // canonical text gate on every byte; when it canonicalizes them to
+        // canonical decimal text (current core runtime), range+integral checks
+        // already prove canonical byte form without per-byte formatting.
+        set st.tsr_uv_need_text to no
+        if (byte_canonical_text_valid(65.0) is no) or (byte_canonical_text_valid(0 - 0.0) is no) then
+            set st.tsr_uv_need_text to yes
+        end
+        // Outer chunk loop keeps each inner while below the runtime's 1M
+        // iteration ceiling for MAX_SOURCE_BYTES-sized inputs.  Every byte,
+        // including continuation positions, enforces range/integral checks and
+        // (when observable) canonical integer text policy shared with
+        // whole_nonnegative.  Non-numeric values (booleans, text, records,
+        // nothing) fail the numeric comparisons and abort to the total
+        // try/catch wrapper above, avoiding a per-byte function-call probe on
+        // 1 MiB sources while still failing closed.
+        if st.tsr_uv_need_text is yes then
+        while st.tsr_uv_i < st.tsr_uv_len
+            set st.tsr_uv_bound to st.tsr_uv_i + 65536
+            if st.tsr_uv_bound > st.tsr_uv_len then
+                set st.tsr_uv_bound to st.tsr_uv_len
+            end
+            while st.tsr_uv_i < st.tsr_uv_bound
+                set st.tsr_uv_b to byte_list[st.tsr_uv_i]
+                if (st.tsr_uv_b < 0) or (st.tsr_uv_b > 255) or ((st.tsr_uv_b % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b) is no) then
+                    give back no
+                end
+                if st.tsr_uv_b < 128 then
+                    set st.tsr_uv_i to st.tsr_uv_i + 1
+                else if (st.tsr_uv_b >= 194) and (st.tsr_uv_b <= 223) then
+                    if st.tsr_uv_i + 1 >= st.tsr_uv_len then
+                        give back no
+                    end
+                    set st.tsr_uv_b1 to byte_list[st.tsr_uv_i + 1]
+                    if (st.tsr_uv_b1 < 128) or (st.tsr_uv_b1 > 191) or ((st.tsr_uv_b1 % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b1) is no) then
+                        give back no
+                    end
+                    set st.tsr_uv_i to st.tsr_uv_i + 2
+                else if (st.tsr_uv_b >= 224) and (st.tsr_uv_b <= 239) then
+                    if st.tsr_uv_i + 2 >= st.tsr_uv_len then
+                        give back no
+                    end
+                    set st.tsr_uv_b1 to byte_list[st.tsr_uv_i + 1]
+                    set st.tsr_uv_b2 to byte_list[st.tsr_uv_i + 2]
+                    if (st.tsr_uv_b1 < 128) or (st.tsr_uv_b1 > 191) or ((st.tsr_uv_b1 % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b1) is no) then
+                        give back no
+                    end
+                    if (st.tsr_uv_b2 < 128) or (st.tsr_uv_b2 > 191) or ((st.tsr_uv_b2 % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b2) is no) then
+                        give back no
+                    end
+                    if st.tsr_uv_b is 224 then
+                        if st.tsr_uv_b1 < 160 then
+                            give back no
+                        end
+                    else if st.tsr_uv_b is 237 then
+                        if st.tsr_uv_b1 > 159 then
+                            give back no
+                        end
+                    end
+                    set st.tsr_uv_i to st.tsr_uv_i + 3
+                else if (st.tsr_uv_b >= 240) and (st.tsr_uv_b <= 244) then
+                    if st.tsr_uv_i + 3 >= st.tsr_uv_len then
+                        give back no
+                    end
+                    set st.tsr_uv_b1 to byte_list[st.tsr_uv_i + 1]
+                    set st.tsr_uv_b2 to byte_list[st.tsr_uv_i + 2]
+                    set st.tsr_uv_b3 to byte_list[st.tsr_uv_i + 3]
+                    if (st.tsr_uv_b1 < 128) or (st.tsr_uv_b1 > 191) or ((st.tsr_uv_b1 % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b1) is no) then
+                        give back no
+                    end
+                    if (st.tsr_uv_b2 < 128) or (st.tsr_uv_b2 > 191) or ((st.tsr_uv_b2 % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b2) is no) then
+                        give back no
+                    end
+                    if (st.tsr_uv_b3 < 128) or (st.tsr_uv_b3 > 191) or ((st.tsr_uv_b3 % 1) != 0) or (byte_canonical_text_valid(st.tsr_uv_b3) is no) then
+                        give back no
+                    end
+                    if st.tsr_uv_b is 240 then
+                        if st.tsr_uv_b1 < 144 then
+                            give back no
+                        end
+                    else if st.tsr_uv_b is 244 then
+                        if st.tsr_uv_b1 > 143 then
+                            give back no
+                        end
+                    end
+                    set st.tsr_uv_i to st.tsr_uv_i + 4
+                else
+                    give back no
+                end
+            end
+        end
+        else
+        // Fast branch keeps explicit per-byte numeric-type and NaN gates
+        // (parallel to shadow_is_number's boolean/type/multiplicative-identity
+        // probes plus `value != value` self-equality) instead of relying only
+        // on `% 1` or the outer catch to reject malformed elements.
+        while st.tsr_uv_i < st.tsr_uv_len
+            set st.tsr_uv_bound to st.tsr_uv_i + 65536
+            if st.tsr_uv_bound > st.tsr_uv_len then
+                set st.tsr_uv_bound to st.tsr_uv_len
+            end
+            while st.tsr_uv_i < st.tsr_uv_bound
+                set st.tsr_uv_b to byte_list[st.tsr_uv_i]
+                if (st.tsr_uv_b is yes) or (st.tsr_uv_b is no) or (st.tsr_uv_b is nothing) or (st.tsr_uv_b != st.tsr_uv_b) or (not ((st.tsr_uv_b * 1) is st.tsr_uv_b)) or (st.tsr_uv_b < 0) or (st.tsr_uv_b > 255) or ((st.tsr_uv_b % 1) != 0) then
+                    give back no
+                end
+                if st.tsr_uv_b < 128 then
+                    set st.tsr_uv_i to st.tsr_uv_i + 1
+                else if (st.tsr_uv_b >= 194) and (st.tsr_uv_b <= 223) then
+                    if st.tsr_uv_i + 1 >= st.tsr_uv_len then
+                        give back no
+                    end
+                    set st.tsr_uv_b1 to byte_list[st.tsr_uv_i + 1]
+                    if (st.tsr_uv_b1 is yes) or (st.tsr_uv_b1 is no) or (st.tsr_uv_b1 is nothing) or (st.tsr_uv_b1 != st.tsr_uv_b1) or (not ((st.tsr_uv_b1 * 1) is st.tsr_uv_b1)) or (st.tsr_uv_b1 < 128) or (st.tsr_uv_b1 > 191) or ((st.tsr_uv_b1 % 1) != 0) then
+                        give back no
+                    end
+                    set st.tsr_uv_i to st.tsr_uv_i + 2
+                else if (st.tsr_uv_b >= 224) and (st.tsr_uv_b <= 239) then
+                    if st.tsr_uv_i + 2 >= st.tsr_uv_len then
+                        give back no
+                    end
+                    set st.tsr_uv_b1 to byte_list[st.tsr_uv_i + 1]
+                    set st.tsr_uv_b2 to byte_list[st.tsr_uv_i + 2]
+                    if (st.tsr_uv_b1 is yes) or (st.tsr_uv_b1 is no) or (st.tsr_uv_b1 is nothing) or (st.tsr_uv_b1 != st.tsr_uv_b1) or (not ((st.tsr_uv_b1 * 1) is st.tsr_uv_b1)) or (st.tsr_uv_b1 < 128) or (st.tsr_uv_b1 > 191) or ((st.tsr_uv_b1 % 1) != 0) then
+                        give back no
+                    end
+                    if (st.tsr_uv_b2 is yes) or (st.tsr_uv_b2 is no) or (st.tsr_uv_b2 is nothing) or (st.tsr_uv_b2 != st.tsr_uv_b2) or (not ((st.tsr_uv_b2 * 1) is st.tsr_uv_b2)) or (st.tsr_uv_b2 < 128) or (st.tsr_uv_b2 > 191) or ((st.tsr_uv_b2 % 1) != 0) then
+                        give back no
+                    end
+                    if st.tsr_uv_b is 224 then
+                        if st.tsr_uv_b1 < 160 then
+                            give back no
+                        end
+                    else if st.tsr_uv_b is 237 then
+                        if st.tsr_uv_b1 > 159 then
+                            give back no
+                        end
+                    end
+                    set st.tsr_uv_i to st.tsr_uv_i + 3
+                else if (st.tsr_uv_b >= 240) and (st.tsr_uv_b <= 244) then
+                    if st.tsr_uv_i + 3 >= st.tsr_uv_len then
+                        give back no
+                    end
+                    set st.tsr_uv_b1 to byte_list[st.tsr_uv_i + 1]
+                    set st.tsr_uv_b2 to byte_list[st.tsr_uv_i + 2]
+                    set st.tsr_uv_b3 to byte_list[st.tsr_uv_i + 3]
+                    if (st.tsr_uv_b1 is yes) or (st.tsr_uv_b1 is no) or (st.tsr_uv_b1 is nothing) or (st.tsr_uv_b1 != st.tsr_uv_b1) or (not ((st.tsr_uv_b1 * 1) is st.tsr_uv_b1)) or (st.tsr_uv_b1 < 128) or (st.tsr_uv_b1 > 191) or ((st.tsr_uv_b1 % 1) != 0) then
+                        give back no
+                    end
+                    if (st.tsr_uv_b2 is yes) or (st.tsr_uv_b2 is no) or (st.tsr_uv_b2 is nothing) or (st.tsr_uv_b2 != st.tsr_uv_b2) or (not ((st.tsr_uv_b2 * 1) is st.tsr_uv_b2)) or (st.tsr_uv_b2 < 128) or (st.tsr_uv_b2 > 191) or ((st.tsr_uv_b2 % 1) != 0) then
+                        give back no
+                    end
+                    if (st.tsr_uv_b3 is yes) or (st.tsr_uv_b3 is no) or (st.tsr_uv_b3 is nothing) or (st.tsr_uv_b3 != st.tsr_uv_b3) or (not ((st.tsr_uv_b3 * 1) is st.tsr_uv_b3)) or (st.tsr_uv_b3 < 128) or (st.tsr_uv_b3 > 191) or ((st.tsr_uv_b3 % 1) != 0) then
+                        give back no
+                    end
+                    if st.tsr_uv_b is 240 then
+                        if st.tsr_uv_b1 < 144 then
+                            give back no
+                        end
+                    else if st.tsr_uv_b is 244 then
+                        if st.tsr_uv_b1 > 143 then
+                            give back no
+                        end
+                    end
+                    set st.tsr_uv_i to st.tsr_uv_i + 4
+                else
+                    give back no
+                end
+            end
+        end
+        end
+        give back yes
+    end
+    to utf8_valid_bytes(byte_list)
+        try
+            give back utf8_valid_bytes_impl(byte_list, {tsr_uv_len: nothing, tsr_uv_i: nothing, tsr_uv_bound: nothing, tsr_uv_need_text: nothing, tsr_uv_b: nothing, tsr_uv_b1: nothing, tsr_uv_b2: nothing, tsr_uv_b3: nothing})
+        catch error
+            give back no
+        end
+    end
+
+    to validate_source_impl(source, st)
+        if source is nothing then
+            // Absent source is not a valid source value; validate_source only
+            // accepts concrete numeric length, text or validated byte lists.
+            give back {ok: no, bounded: no, bytes: nothing, length: 0}
+        end
+        if (source is yes) or (source is no) then
+            give back {ok: no, bounded: no, bytes: nothing, length: 0}
+        end
+        if shadow_is_number(source) is yes then
+            if whole_nonnegative(source) is no then
+                give back {ok: no, bounded: no, bytes: nothing, length: 0}
+            end
+            if source > MAX_SOURCE_BYTES then
+                give back {ok: no, bounded: no, bytes: nothing, length: 0}
+            end
+            // Numeric-only source metadata bounds span length but cannot prove
+            // byte boundaries, so it must never report bounded=yes.
+            give back {ok: yes, bounded: no, bytes: nothing, length: source}
+        end
+        set st.tsr_vs_text_len to shadow_text_length(source)
+        if st.tsr_vs_text_len >= 0 then
+            try
+                if st.tsr_vs_text_len > MAX_SOURCE_BYTES then
+                    give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+                end
+                // Bound the UTF-8 byte length in chunks BEFORE asking for the
+                // complete byte copy, so a multi-byte text value cannot expand
+                // to ~4x MAX_SOURCE_BYTES before being rejected.
+                if text_utf8_within_limit(source) is no then
+                    give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+                end
+                set st.tsr_vs_bytes to bytes.from_text(source)
+                if shadow_is_list(st.tsr_vs_bytes) is no then
+                    // Fail closed when byte conversion is unavailable: byte-boundary
+                    // validation cannot be guaranteed from character length alone.
+                    give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+                end
+                if shadow_len(st.tsr_vs_bytes) > MAX_SOURCE_BYTES then
+                    give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+                end
+                if text_roundtrip_valid(source, st.tsr_vs_bytes) is no then
+                    give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+                end
+                if utf8_valid_bytes(st.tsr_vs_bytes) is no then
+                    give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+                end
+                give back {ok: yes, bounded: yes, bytes: st.tsr_vs_bytes, length: shadow_len(st.tsr_vs_bytes)}
+            catch error
+                // Fail closed when text cannot be converted to validated UTF-8 bytes.
+                give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+            end
+        end
+        if shadow_is_list(source) then
+            if shadow_len(source) > MAX_SOURCE_BYTES then
+                give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+            end
+            // Snapshot into an internal list so callers cannot mutate the
+            // returned bytes after validation (TOCTOU hardening).  The UTF-8
+            // scan validates each byte type/range and canonical scalar form.
+            set st.tsr_vs_copy to shadow_list_copy(source)
+            if utf8_valid_bytes(st.tsr_vs_copy) is no then
+                give back {ok: no, bounded: yes, bytes: nothing, length: 0}
+            end
+            give back {ok: yes, bounded: yes, bytes: st.tsr_vs_copy, length: shadow_len(st.tsr_vs_copy)}
+        end
+        give back {ok: no, bounded: no, bytes: nothing, length: 0}
+    end
+    to validate_source_annotated_impl(source, st)
+        set st.tsr_vsa_info to validate_source_impl(source, {tsr_vs_bytes: nothing, tsr_vs_copy: nothing, tsr_vs_text_len: nothing})
+        set st.tsr_vsa_numeric to no
+        if shadow_is_number(source) is yes then
+            set st.tsr_vsa_numeric to yes
+        end
+        give back {
+            ok: st.tsr_vsa_info.ok,
+            bounded: st.tsr_vsa_info.bounded,
+            bytes: st.tsr_vsa_info.bytes,
+            length: st.tsr_vsa_info.length,
+            numeric_metadata: st.tsr_vsa_numeric
+        }
+    end
+    to validate_source(source)
+        // Numeric-only source metadata is flagged explicitly:
+        // numeric_metadata=yes means the value bounded length only and did not
+        // prove bytes/UTF-8 boundaries.  Byte-bearing source does not set it.
+        give back validate_source_annotated_impl(source, {tsr_vsa_info: nothing, tsr_vsa_numeric: nothing})
+    end
+
+    to byte_boundary_at_offset_impl(offset, byte_list, st)
+        // Internal boundary check for an already-validated byte list and
+        // non-negative integral offset.  Absent bytes fail closed; callers
+        // validate source bytes once before querying many offsets.  The list
+        // was produced by validate_source/utf8_valid_bytes (fresh snapshot of
+        // canonical 0..255 byte values), so only a cheap numeric sanity check
+        // of the fetched byte is needed here; avoid per-endpoint text/type
+        // probing amplification on large trees.
+        if byte_list is nothing then
+            give back no
+        end
+        if whole_nonnegative(offset) is no then
+            give back no
+        end
+        try
+            set st.tsr_bb_size to list.length(byte_list)
+        catch error
+            give back no
+        end
+        if whole_nonnegative(st.tsr_bb_size) is no then
+            give back no
+        end
+        if offset > st.tsr_bb_size then
+            give back no
+        end
+        if (offset is 0) or (offset is st.tsr_bb_size) then
+            give back yes
+        end
+        set st.tsr_bb_b to byte_list[offset]
+        if shadow_is_number(st.tsr_bb_b) is no then
+            give back no
+        end
+        if (st.tsr_bb_b != st.tsr_bb_b) or (st.tsr_bb_b < 0) or (st.tsr_bb_b > 255) or ((st.tsr_bb_b % 1) != 0) then
+            give back no
+        end
+        if st.tsr_bb_b < 128 then
+            give back yes
+        end
+        if st.tsr_bb_b >= 192 then
+            give back yes
+        end
+        // 0x80..0xBF is a UTF-8 continuation byte, so this offset splits a
+        // multi-byte scalar value rather than naming a character boundary.
+        give back no
+    end
+    to byte_boundary_at_offset_pub_impl(offset, byte_list, st)
+        if byte_list is nothing then
+            give back no
+        end
+        if shadow_is_list(byte_list) is no then
+            give back no
+        end
+        if whole_nonnegative(offset) is no then
+            give back no
+        end
+        set st.tsr_bb_info to validate_source(byte_list)
+        if st.tsr_bb_info.ok is no then
+            give back no
+        end
+        give back byte_boundary_at_offset_impl(offset, st.tsr_bb_info.bytes, {tsr_bb_size: nothing, tsr_bb_b: nothing})
+    end
+    to byte_boundary_at_offset(offset, byte_list)
+        // Public helper validates the whole byte source as UTF-8 before
+        // checking the requested boundary, so malformed or truncated lists
+        // fail even when offset is 0, inside a continuation, or at the end.
+        give back byte_boundary_at_offset_pub_impl(offset, byte_list, {tsr_bb_info: nothing})
+    end
+
+    to byte_boundary_ok_impl(offset, byte_list, st)
+        if byte_list is nothing then
+            give back no
+        end
+        if shadow_is_list(byte_list) is no then
+            give back no
+        end
+        if whole_nonnegative(offset) is no then
+            give back no
+        end
+        set st.tsr_bb_info to validate_source(byte_list)
+        if st.tsr_bb_info.ok is no then
+            give back no
+        end
+        give back byte_boundary_at_offset_impl(offset, st.tsr_bb_info.bytes, {tsr_bb_size: nothing, tsr_bb_b: nothing})
+    end
+    to byte_boundary_ok(offset, byte_list)
+        give back byte_boundary_ok_impl(offset, byte_list, {tsr_bb_info: nothing})
+    end
+
+    to bytes_equal_impl(left_bytes, right_bytes, st)
+        if shadow_is_list(left_bytes) is no then
+            give back no
+        end
+        if shadow_is_list(right_bytes) is no then
+            give back no
+        end
+        set st.tsr_be_len to shadow_len(left_bytes)
+        if st.tsr_be_len > MAX_SOURCE_BYTES then
+            give back no
+        end
+        if st.tsr_be_len != shadow_len(right_bytes) then
+            give back no
+        end
+        set st.tsr_be_need_text to no
+        if (byte_canonical_text_valid(65.0) is no) or (byte_canonical_text_valid(0 - 0.0) is no) then
+            set st.tsr_be_need_text to yes
+        end
+        // Validate both sides elementwise first and compare only canonical
+        // bytes, avoiding whole-list equality coercion and unbounded/cyclic
+        // list comparison on malformed inputs.
+        set st.tsr_be_i to 0
+        if st.tsr_be_need_text is yes then
+        while st.tsr_be_i < st.tsr_be_len
+            set st.tsr_be_bound to st.tsr_be_i + 65536
+            if st.tsr_be_bound > st.tsr_be_len then
+                set st.tsr_be_bound to st.tsr_be_len
+            end
+            while st.tsr_be_i < st.tsr_be_bound
+                set st.tsr_be_b to left_bytes[st.tsr_be_i]
+                if (shadow_is_number(st.tsr_be_b) is no) or (st.tsr_be_b < 0) or (st.tsr_be_b > 255) or ((st.tsr_be_b % 1) != 0) or (byte_canonical_text_valid(st.tsr_be_b) is no) then
+                    give back no
+                end
+                set st.tsr_be_r to right_bytes[st.tsr_be_i]
+                if (shadow_is_number(st.tsr_be_r) is no) or (st.tsr_be_r < 0) or (st.tsr_be_r > 255) or ((st.tsr_be_r % 1) != 0) or (byte_canonical_text_valid(st.tsr_be_r) is no) then
+                    give back no
+                end
+                if st.tsr_be_b != st.tsr_be_r then
+                    give back no
+                end
+                set st.tsr_be_i to st.tsr_be_i + 1
+            end
+        end
+        else
+        while st.tsr_be_i < st.tsr_be_len
+            set st.tsr_be_bound to st.tsr_be_i + 65536
+            if st.tsr_be_bound > st.tsr_be_len then
+                set st.tsr_be_bound to st.tsr_be_len
+            end
+            while st.tsr_be_i < st.tsr_be_bound
+                set st.tsr_be_b to left_bytes[st.tsr_be_i]
+                if (shadow_is_number(st.tsr_be_b) is no) or (st.tsr_be_b != st.tsr_be_b) or (st.tsr_be_b < 0) or (st.tsr_be_b > 255) or ((st.tsr_be_b % 1) != 0) then
+                    give back no
+                end
+                set st.tsr_be_r to right_bytes[st.tsr_be_i]
+                if (shadow_is_number(st.tsr_be_r) is no) or (st.tsr_be_r != st.tsr_be_r) or (st.tsr_be_r < 0) or (st.tsr_be_r > 255) or ((st.tsr_be_r % 1) != 0) then
+                    give back no
+                end
+                if st.tsr_be_b != st.tsr_be_r then
+                    give back no
+                end
+                set st.tsr_be_i to st.tsr_be_i + 1
+            end
+        end
+        end
+        give back yes
+    end
+    to bytes_equal(left_bytes, right_bytes)
+        try
+            give back bytes_equal_impl(left_bytes, right_bytes, {tsr_be_i: nothing, tsr_be_len: nothing, tsr_be_bound: nothing, tsr_be_need_text: nothing, tsr_be_b: nothing, tsr_be_r: nothing})
+        catch error
+            give back no
+        end
+    end
+
+    to tree_valid_impl(syntax_tree, st)
+        if shadow_is_record(syntax_tree) is no then
+            give back {ok: no, bounded: no}
+        end
+        set st.tsr_tv_nodes to syntax_tree.nodes
+        if shadow_is_list(st.tsr_tv_nodes) is no then
+            give back {ok: no, bounded: no}
+        end
+        if shadow_len(st.tsr_tv_nodes) > MAX_TREE_NODES then
+            give back {ok: no, bounded: no}
+        end
+        set st.tsr_tv_has_source_field to no
+        if not (syntax_tree.source is nothing) then
+            set st.tsr_tv_has_source_field to yes
+        end
+        set st.tsr_tv_has_source_bytes_field to no
+        if not (syntax_tree.source_bytes is nothing) then
+            set st.tsr_tv_has_source_bytes_field to yes
+        end
+        set st.tsr_tv_has_source_text_field to no
+        if not (syntax_tree.source_text is nothing) then
+            set st.tsr_tv_has_source_text_field to yes
+        end
+        set st.tsr_tv_has_source_length_field to no
+        if not (syntax_tree.source_length is nothing) then
+            set st.tsr_tv_has_source_length_field to yes
+        end
+        // Merge every provided source metadata alias into one canonical view.
+        // Aliases must agree on byte length, and every byte-bearing alias must
+        // agree on exact bytes.  If any alias carries bytes, UTF-8 boundaries
+        // are checked against those bytes regardless of field declaration order.
+        set st.tsr_tv_have_source to no
+        set st.tsr_tv_source_length to 0
+        set st.tsr_tv_has_bytes to no
+        set st.tsr_tv_source_bytes to []
+        set st.tsr_tv_has_bounded_alias to no
+        set st.tsr_tv_numeric_metadata to no
+        if st.tsr_tv_has_source_field is yes then
+            set st.tsr_tv_alias_candidate to syntax_tree.source
+            if st.tsr_tv_alias_candidate is nothing then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_alias_info to validate_source(st.tsr_tv_alias_candidate)
+            if st.tsr_tv_alias_info.ok is no then
+                give back {ok: no, bounded: no}
+            end
+            if st.tsr_tv_alias_info.bounded is yes then
+                set st.tsr_tv_has_bounded_alias to yes
+            end
+            if st.tsr_tv_alias_info.numeric_metadata is yes then
+                set st.tsr_tv_numeric_metadata to yes
+            end
+            set st.tsr_tv_have_source to yes
+            set st.tsr_tv_source_length to st.tsr_tv_alias_info.length
+            if not (st.tsr_tv_alias_info.bytes is nothing) then
+                set st.tsr_tv_has_bytes to yes
+                set st.tsr_tv_source_bytes to st.tsr_tv_alias_info.bytes
+            end
+        end
+        if st.tsr_tv_has_source_bytes_field is yes then
+            set st.tsr_tv_alias_candidate to syntax_tree.source_bytes
+            if st.tsr_tv_alias_candidate is nothing then
+                give back {ok: no, bounded: no}
+            end
+            if shadow_is_list(st.tsr_tv_alias_candidate) is no then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_alias_info to validate_source(st.tsr_tv_alias_candidate)
+            if st.tsr_tv_alias_info.ok is no then
+                give back {ok: no, bounded: no}
+            end
+            if st.tsr_tv_alias_info.bounded is yes then
+                set st.tsr_tv_has_bounded_alias to yes
+            end
+            if st.tsr_tv_have_source is yes then
+                if st.tsr_tv_source_length != st.tsr_tv_alias_info.length then
+                    give back {ok: no, bounded: no}
+                end
+            else
+                set st.tsr_tv_have_source to yes
+                set st.tsr_tv_source_length to st.tsr_tv_alias_info.length
+            end
+            if st.tsr_tv_has_bytes is yes then
+                if bytes_equal(st.tsr_tv_source_bytes, st.tsr_tv_alias_info.bytes) is no then
+                    give back {ok: no, bounded: no}
+                end
+            else
+                set st.tsr_tv_has_bytes to yes
+                set st.tsr_tv_source_bytes to st.tsr_tv_alias_info.bytes
+            end
+        end
+        if st.tsr_tv_has_source_text_field is yes then
+            set st.tsr_tv_alias_candidate to syntax_tree.source_text
+            if st.tsr_tv_alias_candidate is nothing then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_text_len to shadow_text_length(st.tsr_tv_alias_candidate)
+            if st.tsr_tv_text_len < 0 then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_alias_info to validate_source(st.tsr_tv_alias_candidate)
+            if st.tsr_tv_alias_info.ok is no then
+                give back {ok: no, bounded: no}
+            end
+            if st.tsr_tv_alias_info.bounded is yes then
+                set st.tsr_tv_has_bounded_alias to yes
+            end
+            if st.tsr_tv_have_source is yes then
+                if st.tsr_tv_source_length != st.tsr_tv_alias_info.length then
+                    give back {ok: no, bounded: no}
+                end
+            else
+                set st.tsr_tv_have_source to yes
+                set st.tsr_tv_source_length to st.tsr_tv_alias_info.length
+            end
+            if st.tsr_tv_has_bytes is yes then
+                if bytes_equal(st.tsr_tv_source_bytes, st.tsr_tv_alias_info.bytes) is no then
+                    give back {ok: no, bounded: no}
+                end
+            else
+                set st.tsr_tv_has_bytes to yes
+                set st.tsr_tv_source_bytes to st.tsr_tv_alias_info.bytes
+            end
+        end
+        if st.tsr_tv_has_source_length_field is yes then
+            set st.tsr_tv_alias_candidate to syntax_tree.source_length
+            if st.tsr_tv_alias_candidate is nothing then
+                give back {ok: no, bounded: no}
+            end
+            if shadow_is_number(st.tsr_tv_alias_candidate) is no then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_alias_info to validate_source(st.tsr_tv_alias_candidate)
+            if st.tsr_tv_alias_info.ok is no then
+                give back {ok: no, bounded: no}
+            end
+            if st.tsr_tv_alias_info.bounded is yes then
+                set st.tsr_tv_has_bounded_alias to yes
+            end
+            if st.tsr_tv_alias_info.numeric_metadata is yes then
+                set st.tsr_tv_numeric_metadata to yes
+            end
+            if st.tsr_tv_have_source is yes then
+                if st.tsr_tv_source_length != st.tsr_tv_alias_info.length then
+                    give back {ok: no, bounded: no}
+                end
+            else
+                set st.tsr_tv_have_source to yes
+                set st.tsr_tv_source_length to st.tsr_tv_alias_info.length
+            end
+        end
+        // Open-span parent chain is a linked record stack: O(1) per node and
+        // no caller-shadowable append helper.
+        set st.tsr_tv_open_stack to nothing
+        set st.tsr_tv_has_prev to no
+        set st.tsr_tv_prev_start to 0
+        set st.tsr_tv_prev_end to 0
+        set st.tsr_tv_prev_depth to nothing
+        set st.tsr_tv_equal_span_run to 0
+        // Cache the last validated kind so a large tree with repeated kinds
+        // runs the single-per-kind canonical gate once per run instead of once
+        // per node.  An explicit validated-flag gates the cache; there is no
+        // forgeable value sentinel, so a node kind equal to any sentinel-like
+        // value must still pass kind_valid.
+        set st.tsr_tv_prev_kind to nothing
+        set st.tsr_tv_prev_named to nothing
+        set st.tsr_tv_has_prev_kind to no
+        for each tsr_tv_n in st.tsr_tv_nodes
+            if shadow_is_record(tsr_tv_n) is no then
+                give back {ok: no, bounded: no}
+            end
+            if (st.tsr_tv_has_prev_kind is no) or (((st.tsr_tv_prev_kind is tsr_tv_n.kind) and (st.tsr_tv_prev_named is tsr_tv_n.named)) is no) then
+                if kind_valid_for_named(tsr_tv_n.kind, tsr_tv_n.named) is no then
+                    give back {ok: no, bounded: no}
+                end
+                set st.tsr_tv_prev_kind to tsr_tv_n.kind
+                set st.tsr_tv_prev_named to tsr_tv_n.named
+                set st.tsr_tv_has_prev_kind to yes
+            end
+            if node_valid_tail_impl(tsr_tv_n, {tsr_node_named: nothing, tsr_node_kind_checked: yes}) is no then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_s to tsr_tv_n.start_byte
+            set st.tsr_tv_e to tsr_tv_n.end_byte
+            // Without concrete source metadata, cap spans at the documented
+            // unbounded-tree ceiling so "valid" trees cannot carry 2 GiB spans.
+            if st.tsr_tv_have_source is no then
+                if st.tsr_tv_e > MAX_UNBOUNDED_TREE_SPAN then
+                    give back {ok: no, bounded: no}
+                end
+            end
+            if (st.tsr_tv_has_prev is yes) and (st.tsr_tv_s is st.tsr_tv_prev_start) and (st.tsr_tv_e is st.tsr_tv_prev_end) and (st.tsr_tv_e != st.tsr_tv_s) then
+                // Consecutive equal-span nonzero nodes are accepted only as a
+                // nested parent/child pair with distinct or absent depth.
+                // Reject equal explicit depths and cap the run at two nodes so
+                // a depth-less duplicate-sibling chain cannot bypass schema
+                // validation.  Repeated zero-width MISSING/ERROR siblings at
+                // one offset remain valid even when both carry a depth.
+                if (not (tsr_tv_n.depth is nothing)) and (not (st.tsr_tv_prev_depth is nothing)) and (tsr_tv_n.depth is st.tsr_tv_prev_depth) then
+                    give back {ok: no, bounded: no}
+                end
+                set st.tsr_tv_equal_span_run to st.tsr_tv_equal_span_run + 1
+                if st.tsr_tv_equal_span_run > MAX_EQUAL_SPAN_CHAIN then
+                    give back {ok: no, bounded: no}
+                end
+            else
+                set st.tsr_tv_equal_span_run to 1
+            end
+            if st.tsr_tv_has_prev is yes then
+                if st.tsr_tv_s < st.tsr_tv_prev_start then
+                    give back {ok: no, bounded: no}
+                end
+            end
+            if st.tsr_tv_have_source is yes then
+                if st.tsr_tv_e > st.tsr_tv_source_length then
+                    give back {ok: no, bounded: no}
+                end
+                if st.tsr_tv_has_bytes is yes then
+                    if byte_boundary_at_offset_impl(st.tsr_tv_s, st.tsr_tv_source_bytes, {tsr_bb_size: nothing, tsr_bb_b: nothing}) is no then
+                        give back {ok: no, bounded: no}
+                    end
+                    if byte_boundary_at_offset_impl(st.tsr_tv_e, st.tsr_tv_source_bytes, {tsr_bb_size: nothing, tsr_bb_b: nothing}) is no then
+                        give back {ok: no, bounded: no}
+                    end
+                else
+                    // Numeric-only metadata cannot prove interior UTF-8
+                    // scalar boundaries. Only the document endpoints 0 and
+                    // source_length are provably scalar boundaries; reject
+                    // any span endpoint in the unprovable interior instead of
+                    // letting tree_valid green-light a potentially split
+                    // multibyte scalar.
+                    if not ((st.tsr_tv_s is 0) or (st.tsr_tv_s is st.tsr_tv_source_length)) then
+                        give back {ok: no, bounded: no}
+                    end
+                    if not ((st.tsr_tv_e is 0) or (st.tsr_tv_e is st.tsr_tv_source_length)) then
+                        give back {ok: no, bounded: no}
+                    end
+                end
+            end
+            while not (st.tsr_tv_open_stack is nothing)
+                // Every open span, including zero-width [x,x], closes when the
+                // next node starts at or after its end.  Zero-width MISSING/
+                // ERROR nodes can therefore be followed by a nonzero sibling
+                // starting at the same offset x, while equal-start nonzero
+                // parent/child pairs still keep the parent open and reject
+                // child-before-parent ordering ([0,4] then [0,8]).
+                if st.tsr_tv_s >= st.tsr_tv_open_stack.e then
+                    set st.tsr_tv_open_stack to st.tsr_tv_open_stack.prev
+                else
+                    break
+                end
+            end
+            if not (st.tsr_tv_open_stack is nothing) then
+                if st.tsr_tv_e > st.tsr_tv_open_stack.e then
+                    give back {ok: no, bounded: no}
+                end
+            end
+            if not (tsr_tv_n.parent is nothing) then
+                set st.tsr_tv_parent_ok to no
+                set st.tsr_tv_parent_scan to st.tsr_tv_open_stack
+                while not (st.tsr_tv_parent_scan is nothing)
+                    if st.tsr_tv_parent_scan.id is tsr_tv_n.parent then
+                        set st.tsr_tv_parent_ok to yes
+                        break
+                    end
+                    set st.tsr_tv_parent_scan to st.tsr_tv_parent_scan.prev
+                end
+                if st.tsr_tv_parent_ok is no then
+                    give back {ok: no, bounded: no}
+                end
+            end
+            set st.tsr_tv_open_stack to {id: tsr_tv_n.id, s: st.tsr_tv_s, e: st.tsr_tv_e, prev: st.tsr_tv_open_stack}
+            set st.tsr_tv_has_prev to yes
+            set st.tsr_tv_prev_start to st.tsr_tv_s
+            set st.tsr_tv_prev_end to st.tsr_tv_e
+            set st.tsr_tv_prev_depth to tsr_tv_n.depth
+        end
+        // Lexical exact tree schema runs after all node/metadata values have
+        // been bounded, so unknown/missing/explicit-nothing keys reject by
+        // key-set identity without equality traversing attacker payloads.
+        if tree_record_exact(syntax_tree) is no then
+            give back {ok: no, bounded: no}
+        end
+        // Check id uniqueness in O(n log n) by sorting canonical numeric ids.
+        set st.tsr_tv_sorted_ids to list.sort(list.map(st.tsr_tv_nodes, to (tsr_tv_map_n) give back tsr_tv_map_n.id end))
+        set st.tsr_tv_index to 1
+        while st.tsr_tv_index < shadow_len(st.tsr_tv_sorted_ids)
+            if st.tsr_tv_sorted_ids[st.tsr_tv_index] == st.tsr_tv_sorted_ids[st.tsr_tv_index - 1] then
+                give back {ok: no, bounded: no}
+            end
+            set st.tsr_tv_index to st.tsr_tv_index + 1
+        end
+        // Duplicate-span policy: zero-width MISSING/ERROR nodes may repeat at
+        // any offset; nonzero equal spans are allowed only for consecutive
+        // nested parent/child pairs in document order, never as separated
+        // duplicate siblings.  Build the decorated span list in one linear
+        // enumerate/map pass (no range string or repeated append), then sort
+        // stably by end and start so equal spans stay in document index order.
+        set st.tsr_tv_sorted_spans to list.map(list.enumerate(st.tsr_tv_nodes), to (tsr_tv_span_pair)
+            set tsr_tv_span_i to tsr_tv_span_pair[0]
+            set tsr_tv_span_n to tsr_tv_span_pair[1]
+            give back {s: tsr_tv_span_n.start_byte, e: tsr_tv_span_n.end_byte, i: tsr_tv_span_i}
+        end)
+        set st.tsr_tv_sorted_spans to list.sort(st.tsr_tv_sorted_spans, "e")
+        set st.tsr_tv_sorted_spans to list.sort(st.tsr_tv_sorted_spans, "s")
+        set st.tsr_tv_span_index to 1
+        while st.tsr_tv_span_index < shadow_len(st.tsr_tv_sorted_spans)
+            set st.tsr_tv_cur_span to st.tsr_tv_sorted_spans[st.tsr_tv_span_index]
+            set st.tsr_tv_prev_span to st.tsr_tv_sorted_spans[st.tsr_tv_span_index - 1]
+            if (st.tsr_tv_cur_span.s is st.tsr_tv_prev_span.s) and (st.tsr_tv_cur_span.e is st.tsr_tv_prev_span.e) then
+                if st.tsr_tv_cur_span.e > st.tsr_tv_cur_span.s then
+                    if st.tsr_tv_cur_span.i != st.tsr_tv_prev_span.i + 1 then
+                        give back {ok: no, bounded: no}
+                    end
+                end
+            end
+            set st.tsr_tv_span_index to st.tsr_tv_span_index + 1
+        end
+        give back {ok: yes, bounded: st.tsr_tv_has_bounded_alias, numeric_metadata: st.tsr_tv_numeric_metadata}
+    end
+    to tree_valid_state()
+        give back {
+            tsr_tv_nodes: nothing,
+            tsr_tv_has_source_field: nothing,
+            tsr_tv_has_source_bytes_field: nothing,
+            tsr_tv_has_source_text_field: nothing,
+            tsr_tv_has_source_length_field: nothing,
+            tsr_tv_have_source: nothing,
+            tsr_tv_source_length: nothing,
+            tsr_tv_has_bytes: nothing,
+            tsr_tv_source_bytes: nothing,
+            tsr_tv_alias_candidate: nothing,
+            tsr_tv_alias_info: nothing,
+            tsr_tv_open_stack: nothing,
+            tsr_tv_has_prev: nothing,
+            tsr_tv_prev_start: nothing,
+            tsr_tv_prev_end: nothing,
+            tsr_tv_equal_span_run: nothing,
+            tsr_tv_prev_depth: nothing,
+            tsr_tv_prev_kind: nothing,
+            tsr_tv_prev_named: nothing,
+            tsr_tv_has_prev_kind: nothing,
+            tsr_tv_parent_ok: nothing,
+            tsr_tv_parent_scan: nothing,
+            tsr_tv_s: nothing,
+            tsr_tv_e: nothing,
+            tsr_tv_sorted_ids: nothing,
+            tsr_tv_index: nothing,
+            tsr_tv_sorted_spans: nothing,
+            tsr_tv_span_index: nothing,
+            tsr_tv_group_start: nothing,
+            tsr_tv_group_begin: nothing,
+            tsr_tv_group_len: nothing,
+            tsr_tv_group_ends: nothing,
+            tsr_tv_sorted_ends: nothing,
+            tsr_tv_end_index: nothing,
+            tsr_tv_text_len: nothing,
+            tsr_tv_has_bounded_alias: no,
+            tsr_tv_numeric_metadata: no,
+            tsr_tv_cur_span: nothing,
+            tsr_tv_prev_span: nothing
+        }
+    end
+    to tree_valid(syntax_tree)
+        give back tree_valid_impl(syntax_tree, tree_valid_state()).ok
+    end
+
+    to tree_valid_result_report(report)
+        // Projects the single validation pass into the public typed report.
+        // Numeric-only source metadata is explicitly flagged as unverified
+        // numeric_metadata=yes/source_trust="numeric_unverified"; it bounds
+        // length but never claims byte boundary proof.
+        if report.ok is no then
+            give back {ok: no, bounded: no, boundaries: no, numeric_metadata: no, source_trust: "invalid"}
+        end
+        if report.bounded is yes then
+            give back {ok: yes, bounded: yes, boundaries: yes, numeric_metadata: no, source_trust: "byte_verified"}
+        end
+        if report.numeric_metadata is yes then
+            give back {ok: yes, bounded: no, boundaries: no, numeric_metadata: yes, source_trust: "numeric_unverified"}
+        end
+        give back {ok: yes, bounded: no, boundaries: no, numeric_metadata: no, source_trust: "none"}
+    end
+    to tree_valid_result(syntax_tree)
+        // Returns a typed validation report derived from the same validation
+        // pass that proves alias agreement and byte-boundary coverage:
+        // bounded/boundaries are yes only when a validated byte-bearing alias
+        // (source list/text, source_bytes or source_text) supplied concrete
+        // UTF-8 bytes.  Numeric-only or no-source trees report no.
+        give back tree_valid_result_report(tree_valid_impl(syntax_tree, tree_valid_state()))
+    end
+
+    to query_core_impl(pattern, syntax_tree, st, tsr_qv_matched_acc)
+        // Prevalidated query driver: pattern/tree validated once by caller.
+        // The evaluator charges one unit per frame step; the aggregate budget
+        // spans all tree nodes so a large pattern cannot multiply work without
+        // bound.  Exhaustion rejects catchably.
+        set tsr_qv_matched_acc to []
+        set st.tsr_qv_work to 0
+        set st.tsr_qv_pattern_nodes to pattern_work_size_impl(pattern, {tsr_pv_stack: nothing, tsr_pv_seen_count: nothing, tsr_pv_last: nothing, tsr_pv_item: nothing, tsr_pv_depth: nothing, tsr_pv_p: nothing, tsr_pv_tag: nothing, tsr_pv_kind: nothing, tsr_pv_left: nothing, tsr_pv_right: nothing}, nothing)
+        if st.tsr_qv_pattern_nodes < 1 then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        set st.tsr_qv_per_node to QUERY_WORK_PER_TREE_NODE + st.tsr_qv_pattern_nodes * QUERY_WORK_PER_PATTERN_NODE
+        if st.tsr_qv_per_node > MAX_QUERY_WORK_PER_TREE_NODE then
+            set st.tsr_qv_per_node to MAX_QUERY_WORK_PER_TREE_NODE
+        end
+        set st.tsr_qv_limit to MAX_QUERY_WORK + shadow_len(syntax_tree.nodes) * st.tsr_qv_per_node
+        // Conservative worst-case frame work per node is at least 2*S for
+        // the validated multiply-counted pattern size S: every internal
+        // node contributes its state-0 visit plus a state-1/2 continuation
+        // frame, in addition to leaf visits.  Reject immediately when this
+        // bound exceeds the aggregate budget so a wide pattern cannot burn
+        // the allowance before failing mid-query.
+        if (st.tsr_qv_pattern_nodes * 2 * shadow_len(syntax_tree.nodes)) > st.tsr_qv_limit then
+            shadow_reject("TreeSitterRedblue: query work budget exceeded")
+        end
+        set st.tsr_ep_visited to nothing
+        set st.tsr_ep_frame to nothing
+        set st.tsr_ep_cur to nothing
+        set st.tsr_ep_value to nothing
+        set st.tsr_ep_depth to nothing
+        set st.tsr_ep_p to nothing
+        set st.tsr_ep_tag to nothing
+        set st.tsr_ep_kind to nothing
+        set st.tsr_ep_left_result to nothing
+        set st.tsr_ep_work to nothing
+        set tsr_qv_matched_acc to list.filter(syntax_tree.nodes, to (tsr_qv_match_n)
+            set st.tsr_qv_remaining to st.tsr_qv_limit - st.tsr_qv_work
+            if st.tsr_qv_remaining < 1 then
+                shadow_reject("TreeSitterRedblue: query work budget exceeded")
+            end
+            set st.tsr_qv_result to eval_pattern_loop_eval_limited_impl(pattern, tsr_qv_match_n, st, st.tsr_qv_remaining, nothing, nothing, nothing)
+            set st.tsr_qv_work to st.tsr_qv_work + st.tsr_qv_result.work
+            give back st.tsr_qv_result.value
+        end)
+        // Return fresh copies so callers cannot mutate validated tree state.
+        give back list.map(tsr_qv_matched_acc, to (tsr_qv_copy_n) give back copy_node(tsr_qv_copy_n) end)
+    end
+
+    to query_validated_impl(pattern, syntax_tree, st)
+        // Even low-level entry points validate both arguments so malformed or
+        // forged trees/patterns cannot bypass structural checks.
+        if pattern_valid(pattern) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if tree_valid(syntax_tree) is no then
+            shadow_reject("TreeSitterRedblue: invalid syntax tree")
+        end
+        give back query_core_impl(pattern, syntax_tree, {tsr_qv_work: nothing, tsr_qv_remaining: nothing, tsr_qv_result: nothing}, nothing)
+    end
+    to query_validated(pattern, syntax_tree)
+        give back query_validated_impl(pattern, syntax_tree, {tsr_qv_matched_acc: nothing, tsr_qv_work: nothing, tsr_qv_remaining: nothing, tsr_qv_result: nothing})
+    end
+
+    to query_structural_impl(pattern, syntax_tree, st)
+        if pattern_valid(pattern) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        if tree_valid(syntax_tree) is no then
+            shadow_reject("TreeSitterRedblue: invalid syntax tree")
+        end
+        give back query_core_impl(pattern, syntax_tree, {tsr_qv_work: nothing, tsr_qv_remaining: nothing, tsr_qv_result: nothing}, nothing)
+    end
+    to query_structural(pattern, syntax_tree)
+        give back query_structural_impl(pattern, syntax_tree, {})
+    end
+
+    to query_impl(pattern, syntax_tree, st)
+        // Boundary-safe default: require concrete byte-bearing source metadata
+        // that proved UTF-8 scalar boundaries for all spans. Use
+        // query_structural for explicitly structural-only traversal.
+        if pattern_valid(pattern) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        set st.tsr_qbs_info to tree_valid_result(syntax_tree)
+        if st.tsr_qbs_info.ok is no then
+            shadow_reject("TreeSitterRedblue: invalid syntax tree")
+        end
+        if st.tsr_qbs_info.boundaries is no then
+            shadow_reject("TreeSitterRedblue: tree has no proven byte boundaries")
+        end
+        give back query_core_impl(pattern, syntax_tree, {tsr_qv_work: nothing, tsr_qv_remaining: nothing, tsr_qv_result: nothing}, nothing)
+    end
+    to query(pattern, syntax_tree)
+        give back query_impl(pattern, syntax_tree, {tsr_qbs_info: nothing})
+    end
+
+    to captures_impl(pattern, syntax_tree, st, tsr_c_ids_acc)
+        set st.tsr_c_matched to query(pattern, syntax_tree)
+        set tsr_c_ids_acc to list.map(st.tsr_c_matched, to (tsr_c_n) give back tsr_c_n.id end)
+        give back tsr_c_ids_acc
+    end
+    to captures(pattern, syntax_tree)
+        give back captures_impl(pattern, syntax_tree, {tsr_c_matched: nothing}, nothing)
+    end
+    to captures_structural_impl(pattern, syntax_tree, st, tsr_c_ids_acc)
+        set st.tsr_c_matched to query_structural(pattern, syntax_tree)
+        set tsr_c_ids_acc to list.map(st.tsr_c_matched, to (tsr_c_n) give back tsr_c_n.id end)
+        give back tsr_c_ids_acc
+    end
+    to captures_structural(pattern, syntax_tree)
+        give back captures_structural_impl(pattern, syntax_tree, {tsr_c_matched: nothing}, nothing)
+    end
+
+    to query_byte_safe_impl(pattern, syntax_tree, st)
+        // Boundary-safe high-level query contract: require concrete
+        // byte-bearing source metadata that proved every returned span lies
+        // on a UTF-8 scalar boundary.  Numeric-only and no-source trees fail
+        // closed here rather than exposing unverified slice offsets.
+        if pattern_valid(pattern) is no then
+            shadow_reject("TreeSitterRedblue: invalid pattern")
+        end
+        set st.tsr_qbs_info to tree_valid_result(syntax_tree)
+        if st.tsr_qbs_info.ok is no then
+            shadow_reject("TreeSitterRedblue: invalid syntax tree")
+        end
+        if st.tsr_qbs_info.boundaries is no then
+            shadow_reject("TreeSitterRedblue: tree has no proven byte boundaries")
+        end
+        give back query_core_impl(pattern, syntax_tree, {tsr_qv_work: nothing, tsr_qv_remaining: nothing, tsr_qv_result: nothing}, nothing)
+    end
+    to query_byte_safe(pattern, syntax_tree)
+        give back query_byte_safe_impl(pattern, syntax_tree, {tsr_qbs_info: nothing})
+    end
+
+    to captures_byte_safe_impl(pattern, syntax_tree, st)
+        set st.tsr_cbs_matched to query_byte_safe(pattern, syntax_tree)
+        give back list.map(st.tsr_cbs_matched, to (tsr_cbs_n) give back tsr_cbs_n.id end)
+    end
+    to captures_byte_safe(pattern, syntax_tree)
+        give back captures_byte_safe_impl(pattern, syntax_tree, {tsr_cbs_matched: nothing})
+    end
+
+    to all_spans_valid_impl(pattern, syntax_tree, st)
+        // Invariant check over actual query results: both inputs are validated,
+        // the real evaluator runs within the aggregate query work budget, and
+        // every matched node must have a valid byte span.  A valid query with
+        // zero matches satisfies the for-all span invariant vacuously (yes),
+        // while invalid patterns/trees/boundaries and evaluation failures
+        // (including work-budget exhaustion) fail closed to no.
+        set st.tsr_asv_info to tree_valid_result(syntax_tree)
+        if st.tsr_asv_info.ok is no then
+            give back no
+        end
+        // Numeric-only or absent source metadata cannot prove UTF-8 scalar
+        // boundaries.  all_spans_valid only succeeds when concrete source
+        // bytes validated every span boundary too.
+        if st.tsr_asv_info.boundaries is no then
+            give back no
+        end
+        if pattern_valid(pattern) is no then
+            give back no
+        end
+        try
+            set st.tsr_asv_matched to query_core_impl(pattern, syntax_tree, {tsr_qv_work: nothing, tsr_qv_remaining: nothing, tsr_qv_result: nothing}, nothing)
+            if shadow_len(st.tsr_asv_matched) < 1 then
+                give back no
+            end
+            for each tsr_asv_n in st.tsr_asv_matched
+                if span_valid(tsr_asv_n) is no then
+                    give back no
+                end
+            end
+        catch error
+            give back no
+        end
+        give back yes
+    end
+    to all_spans_valid(pattern, syntax_tree)
+        give back all_spans_valid_impl(pattern, syntax_tree, {tsr_asv_info: nothing, tsr_asv_matched: nothing})
+    end
+
+    // ------------------------------------------------------------------
+    // Bounded Tree-sitter query-string parser and query AST boundary
+    // ------------------------------------------------------------------
+    // Query strings use Tree-sitter S-expression syntax over the flat node
+    // model: (kind field: (child) @cap) [alt ...] "literal" _ @capture
+    // quantifiers ? * +, anchors ., and predicates (#eq? @c "x"),
+    // (#not-eq? ...), (#any-of? ...), (#is? ...).  Parsing is iterative/
+    // recursively bounded by length/depth/node/capture budgets and never
+    // executes regex predicates; regex arguments are still safety-scanned
+    // to reject catastrophic-backtracking inputs before rejection.
+    to qp_char(src, pos)
+        if pos < 0 then
+            give back ""
+        end
+        if pos >= shadow_len(src) then
+            give back ""
+        end
+        give back text.slice(src, pos, 1)
+    end
+    to qp_is_ws(ch)
+        give back (ch is " ") or (ch is "\n") or (ch is "\r") or (ch is "\t")
+    end
+    to qp_is_ident_start(ch)
+        give back ascii_ident_start(ch)
+    end
+    to qp_is_field_continue(ch)
+        give back (ascii_ident_start(ch) is yes) or (ascii_digit(ch) is yes)
+    end
+    to qp_is_capture_continue(ch)
+        give back (qp_is_field_continue(ch) is yes) or (ch is "-") or (ch is ".")
+    end
+    to qp_is_kind_delim(ch)
+        give back qp_is_ws(ch) or (ch is "(") or (ch is ")") or (ch is "[") or (ch is "]") or (ch is ":") or (ch is "@") or (ch is "\"") or (ch is "#")
+    end
+    to qp_peek(st)
+        give back qp_char(st.tsr_qp_src, st.tsr_qp_pos)
+    end
+    to qp_advance(st)
+        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+        give back st
+    end
+    to qp_fail(st, msg)
+        if st.tsr_qp_err is "" then
+            set st.tsr_qp_err to msg
+        end
+        give back st
+    end
+    to qp_skip_ws(st)
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            set st.tsr_qp_ch to qp_peek(st)
+            if qp_is_ws(st.tsr_qp_ch) is yes then
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            else if st.tsr_qp_ch is ";" then
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                while (st.tsr_qp_pos < st.tsr_qp_len) and (qp_peek(st) is not "\n")
+                    set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                end
+            else
+                set st.tsr_qp_loop to no
+            end
+        end
+        give back st
+    end
+    to qp_json_append(acc, item_json)
+        if acc is "" then
+            give back item_json
+        end
+        give back acc + "," + item_json
+    end
+    to qp_bump_node(st)
+        set st.tsr_qp_nodes to st.tsr_qp_nodes + 1
+        if st.tsr_qp_nodes > MAX_QUERY_AST_NODES then
+            set st to qp_fail(st, "query AST node budget exceeded")
+        end
+        give back st
+    end
+    to qp_read_field_ident(st)
+        set st.tsr_qp_tok to ""
+        set st.tsr_qp_ch to qp_peek(st)
+        if qp_is_ident_start(st.tsr_qp_ch) is no then
+            give back st
+        end
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_pos < st.tsr_qp_len)
+            set st.tsr_qp_ch to qp_peek(st)
+            if qp_is_field_continue(st.tsr_qp_ch) is yes then
+                set st.tsr_qp_tok to st.tsr_qp_tok + st.tsr_qp_ch
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            else
+                set st.tsr_qp_loop to no
+            end
+        end
+        give back st
+    end
+    to qp_read_capture_name(st)
+        set st.tsr_qp_tok to ""
+        if qp_peek(st) is not "@" then
+            give back qp_fail(st, "expected capture name")
+        end
+        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+        set st.tsr_qp_ch to qp_peek(st)
+        if qp_is_ident_start(st.tsr_qp_ch) is no then
+            give back qp_fail(st, "invalid capture name")
+        end
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_pos < st.tsr_qp_len)
+            set st.tsr_qp_ch to qp_peek(st)
+            if qp_is_capture_continue(st.tsr_qp_ch) is yes then
+                set st.tsr_qp_tok to st.tsr_qp_tok + st.tsr_qp_ch
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            else
+                set st.tsr_qp_loop to no
+            end
+        end
+        if shadow_len(st.tsr_qp_tok) > 64 then
+            give back qp_fail(st, "capture name too long")
+        end
+        give back st
+    end
+    to qp_read_kind_token(st)
+        set st.tsr_qp_tok to ""
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_pos < st.tsr_qp_len)
+            set st.tsr_qp_ch to qp_peek(st)
+            if qp_is_kind_delim(st.tsr_qp_ch) is yes then
+                set st.tsr_qp_loop to no
+            else
+                set st.tsr_qp_tok to st.tsr_qp_tok + st.tsr_qp_ch
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                if shadow_len(st.tsr_qp_tok) > MAX_KIND_LENGTH then
+                    set st.tsr_qp_loop to no
+                    set st to qp_fail(st, "query kind too long")
+                end
+            end
+        end
+        give back st
+    end
+    to qp_read_string(st)
+        set st.tsr_qp_tok to ""
+        if qp_peek(st) is not "\"" then
+            give back qp_fail(st, "expected string literal")
+        end
+        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+        set st.tsr_qp_loop to yes
+        set st.tsr_qp_closed to no
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            if st.tsr_qp_pos >= st.tsr_qp_len then
+                set st.tsr_qp_loop to no
+            else
+                set st.tsr_qp_ch to qp_peek(st)
+                if st.tsr_qp_ch is "\"" then
+                    set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                    set st.tsr_qp_closed to yes
+                    set st.tsr_qp_loop to no
+                else if st.tsr_qp_ch is "\\" then
+                    set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                    set st.tsr_qp_ch to qp_peek(st)
+                    if st.tsr_qp_ch is "n" then
+                        set st.tsr_qp_tok to st.tsr_qp_tok + "\n"
+                    else if st.tsr_qp_ch is "r" then
+                        set st.tsr_qp_tok to st.tsr_qp_tok + "\r"
+                    else if st.tsr_qp_ch is "t" then
+                        set st.tsr_qp_tok to st.tsr_qp_tok + "\t"
+                    else if st.tsr_qp_ch is "\"" then
+                        set st.tsr_qp_tok to st.tsr_qp_tok + "\""
+                    else if st.tsr_qp_ch is "\\" then
+                        set st.tsr_qp_tok to st.tsr_qp_tok + "\\"
+                    else
+                        set st to qp_fail(st, "unsupported string escape")
+                    end
+                    set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                    if shadow_len(st.tsr_qp_tok) > MAX_KIND_LENGTH then
+                        set st to qp_fail(st, "query string literal too long")
+                    end
+                else
+                    set st.tsr_qp_tok to st.tsr_qp_tok + st.tsr_qp_ch
+                    set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                    if shadow_len(st.tsr_qp_tok) > MAX_KIND_LENGTH then
+                        set st to qp_fail(st, "query string literal too long")
+                    end
+                end
+            end
+        end
+        if st.tsr_qp_closed is no then
+            give back qp_fail(st, "unterminated string literal")
+        end
+        give back st
+    end
+    to qp_set_quant(tsr_pat, quant)
+        set tsr_pat.quantifier to quant
+        give back tsr_pat
+    end
+    to qp_set_anchor(tsr_pat)
+        set tsr_pat.anchor to yes
+        give back tsr_pat
+    end
+    to qp_set_captures(tsr_pat, caps)
+        set tsr_pat.captures to caps
+        give back tsr_pat
+    end
+    to qp_ctx_add_child(tsr_ctx, tsr_pat)
+        set tsr_ctx.children to qp_json_append(tsr_ctx.children, json.stringify(tsr_pat))
+        give back tsr_ctx
+    end
+    to qp_ctx_add_field(tsr_ctx, tsr_field, tsr_pat)
+        set tsr_ctx.fields to qp_json_append(tsr_ctx.fields, "{\"field\":" + json.stringify(tsr_field) + ",\"pattern\":" + json.stringify(tsr_pat) + "}")
+        give back tsr_ctx
+    end
+    to qp_ctx_set_head(tsr_ctx, head_kind)
+        set tsr_ctx.head to head_kind
+        give back tsr_ctx
+    end
+    to qp_ctx_set_pending(tsr_ctx, field_name)
+        set tsr_ctx.pending to field_name
+        give back tsr_ctx
+    end
+    to qp_new_ast(tag, kind, named, fields, children)
+        give back {
+            tag: tag,
+            kind: kind,
+            named: named,
+            fields: fields,
+            children: children,
+            captures: [],
+            quantifier: "",
+            anchor: no
+        }
+    end
+    to qp_is_predicate_ahead(st)
+        set st.tsr_qp_tmp_pos to st.tsr_qp_pos
+        if qp_peek(st) is not "(" then
+            give back no
+        end
+        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+        set st to qp_skip_ws(st)
+        set st.tsr_qp_tmp_ch to qp_peek(st)
+        set st.tsr_qp_pos to st.tsr_qp_tmp_pos
+        if st.tsr_qp_tmp_ch is "#" then
+            give back yes
+        end
+        give back no
+    end
+    to query_parse_suffix_impl(st, depth)
+        set st.tsr_qp_sfx_caps to ""
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            set st to qp_skip_ws(st)
+            set st.tsr_qp_ch to qp_peek(st)
+            if st.tsr_qp_ch is "@" then
+                set st to qp_read_capture_name(st)
+                if st.tsr_qp_err is "" then
+                    set st.tsr_qp_sfx_caps to qp_json_append(st.tsr_qp_sfx_caps, json.stringify(st.tsr_qp_tok))
+                    if text.contains("[" + st.tsr_qp_caps_json + "]", "\"" + st.tsr_qp_tok + "\"") is no then
+                        set st.tsr_qp_caps_json to qp_json_append(st.tsr_qp_caps_json, json.stringify(st.tsr_qp_tok))
+                    end
+                end
+            else if (st.tsr_qp_ch is "?") or (st.tsr_qp_ch is "*") or (st.tsr_qp_ch is "+") then
+                if st.tsr_qp_ast.quantifier is not "" then
+                    set st to qp_fail(st, "duplicate quantifier")
+                end
+                set st.tsr_qp_ast to qp_set_quant(st.tsr_qp_ast, st.tsr_qp_ch)
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            else if st.tsr_qp_ch is "." then
+                set st.tsr_qp_ast to qp_set_anchor(st.tsr_qp_ast)
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            else
+                set st.tsr_qp_loop to no
+            end
+        end
+        if st.tsr_qp_err is "" then
+            set st.tsr_qp_ast to qp_set_captures(st.tsr_qp_ast, json.parse("[" + st.tsr_qp_sfx_caps + "]"))
+        end
+        give back st
+    end
+    to qp_parse_node_impl(st, depth)
+        // Assumes '(' already consumed.  Node head/pending field are stored on
+        // the parser context stack because recursive child parsing returns a
+        // copied state whose scalar scratch fields belong to the child.
+        set st.tsr_qp_context to {children: "", fields: "", head: "", pending: "", parent: st.tsr_qp_context}
+        set st to qp_skip_ws(st)
+        set st.tsr_qp_ch to qp_peek(st)
+        if st.tsr_qp_ch is "_" then
+            set st.tsr_qp_context to qp_ctx_set_head(st.tsr_qp_context, "_")
+            set st.tsr_qp_pos to st.tsr_qp_pos + 1
+        else
+            set st to qp_read_kind_token(st)
+            set st.tsr_qp_context to qp_ctx_set_head(st.tsr_qp_context, st.tsr_qp_tok)
+            if (st.tsr_qp_err is "") and (st.tsr_qp_tok is "") then
+                set st to qp_fail(st, "expected node kind")
+            end
+            if (st.tsr_qp_err is "") and (kind_valid(st.tsr_qp_tok) is no) then
+                set st to qp_fail(st, "invalid node kind")
+            end
+        end
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            set st to qp_skip_ws(st)
+            set st.tsr_qp_ch to qp_peek(st)
+            if st.tsr_qp_pos >= st.tsr_qp_len then
+                set st to qp_fail(st, "unterminated node pattern")
+            else if st.tsr_qp_ch is ")" then
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                set st.tsr_qp_loop to no
+            else
+                set st.tsr_qp_context to qp_ctx_set_pending(st.tsr_qp_context, "")
+                if qp_is_ident_start(st.tsr_qp_ch) is yes then
+                    set st.tsr_qp_saved_pos to st.tsr_qp_pos
+                    set st to qp_read_field_ident(st)
+                    set st.tsr_qp_ch2 to qp_peek(st)
+                    if st.tsr_qp_ch2 is ":" then
+                        if field_valid(st.tsr_qp_tok) is no then
+                            set st to qp_fail(st, "invalid field name")
+                        end
+                        set st.tsr_qp_context to qp_ctx_set_pending(st.tsr_qp_context, st.tsr_qp_tok)
+                        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                    else
+                        set st.tsr_qp_pos to st.tsr_qp_saved_pos
+                    end
+                end
+                if st.tsr_qp_err is "" then
+                    set st to query_parse_pattern_impl(st, depth + 1)
+                end
+                if (st.tsr_qp_err is "") and (st.tsr_qp_ast.tag is "predicate") then
+                    if st.tsr_qp_context.pending is "" then
+                        set st to qp_fail(st, "predicate not allowed as child")
+                    else
+                        set st to qp_fail(st, "predicate not allowed in field")
+                    end
+                end
+                if (st.tsr_qp_err is "") and (st.tsr_qp_context.pending is not "") then
+                    set st.tsr_qp_context to qp_ctx_add_field(st.tsr_qp_context, st.tsr_qp_context.pending, st.tsr_qp_ast)
+                    set st.tsr_qp_context to qp_ctx_set_pending(st.tsr_qp_context, "")
+                else if st.tsr_qp_err is "" then
+                    set st.tsr_qp_context to qp_ctx_add_child(st.tsr_qp_context, st.tsr_qp_ast)
+                end
+            end
+        end
+        if st.tsr_qp_err is "" then
+            set st.tsr_qp_ast to qp_new_ast("node", st.tsr_qp_context.head, yes, json.parse("[" + st.tsr_qp_context.fields + "]"), json.parse("[" + st.tsr_qp_context.children + "]"))
+        end
+        set st.tsr_qp_context to st.tsr_qp_context.parent
+        give back st
+    end
+    to qp_parse_alternation_impl(st, depth)
+        // Assumes '[' already consumed.
+        set st.tsr_qp_context to {children: "", fields: "", head: "", pending: "", parent: st.tsr_qp_context}
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            set st to qp_skip_ws(st)
+            set st.tsr_qp_ch to qp_peek(st)
+            if st.tsr_qp_pos >= st.tsr_qp_len then
+                set st to qp_fail(st, "unterminated alternation")
+            else if st.tsr_qp_ch is "]" then
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                set st.tsr_qp_loop to no
+            else
+                set st to query_parse_pattern_impl(st, depth + 1)
+                if (st.tsr_qp_err is "") and (st.tsr_qp_ast.tag is "predicate") then
+                    set st to qp_fail(st, "predicate not allowed in alternation")
+                end
+                if st.tsr_qp_err is "" then
+                    set st.tsr_qp_context to qp_ctx_add_child(st.tsr_qp_context, st.tsr_qp_ast)
+                end
+            end
+        end
+        if st.tsr_qp_err is "" then
+            if st.tsr_qp_context.children is "" then
+                set st to qp_fail(st, "empty alternation")
+            else
+                set st.tsr_qp_ast to qp_new_ast("any_of", "", no, [], json.parse("[" + st.tsr_qp_context.children + "]"))
+            end
+        end
+        set st.tsr_qp_context to st.tsr_qp_context.parent
+        give back st
+    end
+    to query_parse_pattern_impl(st, depth)
+        if st.tsr_qp_err is not "" then
+            give back st
+        end
+        if depth > MAX_QUERY_AST_DEPTH then
+            give back qp_fail(st, "query AST depth exceeded")
+        end
+        set st to qp_bump_node(st)
+        set st.tsr_qp_depth to depth
+        set st to qp_skip_ws(st)
+        set st.tsr_qp_ch to qp_peek(st)
+        if st.tsr_qp_pos >= st.tsr_qp_len then
+            set st to qp_fail(st, "expected query pattern")
+        else if st.tsr_qp_ch is "(" then
+            set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            set st to qp_skip_ws(st)
+            set st.tsr_qp_ch to qp_peek(st)
+            if st.tsr_qp_ch is "#" then
+                set st to qp_fail(st, "predicate not allowed here")
+            else
+                set st to qp_parse_node_impl(st, depth)
+            end
+        else if st.tsr_qp_ch is "[" then
+            set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            set st to qp_parse_alternation_impl(st, depth)
+        else if st.tsr_qp_ch is "\"" then
+            set st to qp_read_string(st)
+            if (st.tsr_qp_err is "") and (anonymous_kind_valid(st.tsr_qp_tok) is no) then
+                set st to qp_fail(st, "invalid anonymous token")
+            end
+            if st.tsr_qp_err is "" then
+                set st.tsr_qp_ast to qp_new_ast("anonymous", st.tsr_qp_tok, no, [], [])
+            end
+        else if st.tsr_qp_ch is "_" then
+            set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            set st.tsr_qp_ast to qp_new_ast("any", "_", yes, [], [])
+        else
+            set st to qp_fail(st, "unexpected query token")
+        end
+        if (st.tsr_qp_err is "") and (st.tsr_qp_ast is not nothing) then
+            set st to query_parse_suffix_impl(st, depth)
+        end
+        give back st
+    end
+    to regex_pattern_safe_impl(regex_pattern, st)
+        if shadow_is_text(regex_pattern) is no then
+            give back no
+        end
+        set st.tsr_rs_len to shadow_text_length(regex_pattern)
+        if st.tsr_rs_len < 1 then
+            give back no
+        end
+        if st.tsr_rs_len > MAX_REGEX_PATTERN_LENGTH then
+            give back no
+        end
+        // Conservative RE2-style safety scan: reject groups/lookarounds,
+        // backreferences, consecutive quantifiers and oversized {m,n}.
+        // Flat character classes with a single quantifier are accepted.
+        set st.tsr_rs_i to 0
+        set st.tsr_rs_prev_quant to no
+        while st.tsr_rs_i < st.tsr_rs_len
+            set st.tsr_rs_ch to text.slice(regex_pattern, st.tsr_rs_i, 1)
+            if (st.tsr_rs_ch is "(") or (st.tsr_rs_ch is ")") then
+                give back no
+            end
+            if st.tsr_rs_ch is "\\" then
+                set st.tsr_rs_i to st.tsr_rs_i + 1
+                set st.tsr_rs_ch to text.slice(regex_pattern, st.tsr_rs_i, 1)
+                if ascii_digit(st.tsr_rs_ch) is yes then
+                    give back no
+                end
+                if st.tsr_rs_ch is "k" then
+                    give back no
+                end
+            end
+            if (st.tsr_rs_ch is "*") or (st.tsr_rs_ch is "+") or (st.tsr_rs_ch is "?") then
+                if st.tsr_rs_prev_quant is yes then
+                    give back no
+                end
+                set st.tsr_rs_prev_quant to yes
+            else if st.tsr_rs_ch is "{" then
+                if st.tsr_rs_prev_quant is yes then
+                    give back no
+                end
+                set st.tsr_rs_prev_quant to yes
+                set st.tsr_rs_i to st.tsr_rs_i + 1
+                set st.tsr_rs_digits to 0
+                while (st.tsr_rs_i < st.tsr_rs_len) and (text.slice(regex_pattern, st.tsr_rs_i, 1) is not "}")
+                    set st.tsr_rs_ch to text.slice(regex_pattern, st.tsr_rs_i, 1)
+                    if ascii_digit(st.tsr_rs_ch) is yes then
+                        set st.tsr_rs_digits to st.tsr_rs_digits + 1
+                    else if st.tsr_rs_ch is not "," then
+                        give back no
+                    end
+                    if st.tsr_rs_digits > 3 then
+                        give back no
+                    end
+                    set st.tsr_rs_i to st.tsr_rs_i + 1
+                end
+                if (st.tsr_rs_i >= st.tsr_rs_len) or (st.tsr_rs_digits is 0) then
+                    give back no
+                end
+            else
+                set st.tsr_rs_prev_quant to no
+            end
+            set st.tsr_rs_i to st.tsr_rs_i + 1
+        end
+        give back yes
+    end
+    to regex_pattern_safe(regex_pattern)
+        give back regex_pattern_safe_impl(regex_pattern, {tsr_rs_len: nothing, tsr_rs_i: nothing, tsr_rs_ch: nothing, tsr_rs_prev_quant: nothing, tsr_rs_digits: nothing})
+    end
+    to qp_parse_predicate_impl(st, depth)
+        // Assumes '(' already consumed and '#' is next.
+        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+        set st.tsr_qp_pname to "#"
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_pos < st.tsr_qp_len)
+            set st.tsr_qp_ch to qp_peek(st)
+            if qp_is_ws(st.tsr_qp_ch) is yes then
+                set st.tsr_qp_loop to no
+            else if st.tsr_qp_ch is ")" then
+                set st.tsr_qp_loop to no
+            else
+                set st.tsr_qp_pname to st.tsr_qp_pname + st.tsr_qp_ch
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+            end
+        end
+        if (st.tsr_qp_pname is not "#eq?") and (st.tsr_qp_pname is not "#not-eq?") and (st.tsr_qp_pname is not "#any-of?") and (st.tsr_qp_pname is not "#not-any-of?") and (st.tsr_qp_pname is not "#is?") and (st.tsr_qp_pname is not "#is-not?") and (st.tsr_qp_pname is not "#match?") and (st.tsr_qp_pname is not "#not-match?") then
+            set st to qp_fail(st, "unknown query predicate")
+        end
+        set st.tsr_qp_args_json to ""
+        set st.tsr_qp_regex_arg to nothing
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            set st to qp_skip_ws(st)
+            set st.tsr_qp_ch to qp_peek(st)
+            if st.tsr_qp_pos >= st.tsr_qp_len then
+                set st to qp_fail(st, "unterminated predicate")
+            else if st.tsr_qp_ch is ")" then
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                set st.tsr_qp_loop to no
+            else if st.tsr_qp_ch is "@" then
+                set st to qp_read_capture_name(st)
+                if st.tsr_qp_err is "" then
+                    set st.tsr_qp_args_json to qp_json_append(st.tsr_qp_args_json, "{\"kind\":\"capture\",\"value\":" + json.stringify(st.tsr_qp_tok) + "}")
+                end
+            else if st.tsr_qp_ch is "\"" then
+                set st to qp_read_string(st)
+                if st.tsr_qp_err is "" then
+                    if (st.tsr_qp_pname is "#match?") or (st.tsr_qp_pname is "#not-match?") then
+                        set st.tsr_qp_regex_arg to st.tsr_qp_tok
+                        if regex_pattern_safe(st.tsr_qp_regex_arg) is no then
+                            set st to qp_fail(st, "unsafe regex predicate pattern")
+                        end
+                    end
+                    set st.tsr_qp_args_json to qp_json_append(st.tsr_qp_args_json, "{\"kind\":\"string\",\"value\":" + json.stringify(st.tsr_qp_tok) + "}")
+                end
+            else if st.tsr_qp_ch is "]" then
+                set st to qp_fail(st, "unexpected predicate token")
+            else
+                set st.tsr_qp_tok to ""
+                set st.tsr_qp_loop2 to yes
+                while (st.tsr_qp_loop2 is yes) and (st.tsr_qp_pos < st.tsr_qp_len)
+                    set st.tsr_qp_ch2 to qp_peek(st)
+                    if qp_is_ws(st.tsr_qp_ch2) is yes then
+                        set st.tsr_qp_loop2 to no
+                    else if st.tsr_qp_ch2 is ")" then
+                        set st.tsr_qp_loop2 to no
+                    else
+                        set st.tsr_qp_tok to st.tsr_qp_tok + st.tsr_qp_ch2
+                        set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                    end
+                end
+                if st.tsr_qp_tok is "" then
+                    set st to qp_fail(st, "empty predicate argument")
+                end
+                if st.tsr_qp_err is "" then
+                    set st.tsr_qp_args_json to qp_json_append(st.tsr_qp_args_json, "{\"kind\":\"symbol\",\"value\":" + json.stringify(st.tsr_qp_tok) + "}")
+                end
+            end
+        end
+        if st.tsr_qp_err is "" then
+            set st.tsr_qp_pred to qp_new_ast("predicate", st.tsr_qp_pname, no, [], json.parse("[" + st.tsr_qp_args_json + "]"))
+        end
+        give back st
+    end
+    to qp_units_to_list_impl(st)
+        set st.tsr_qp_ll_cur to st.tsr_qp_units
+        set st.tsr_qp_units_json to ""
+        while not (st.tsr_qp_ll_cur is nothing)
+            set st.tsr_qp_units_json to qp_json_append(st.tsr_qp_units_json, json.stringify(st.tsr_qp_ll_cur.value))
+            set st.tsr_qp_ll_cur to st.tsr_qp_ll_cur.next
+        end
+        set st.tsr_qp_units_list to json.parse("[" + st.tsr_qp_units_json + "]")
+        give back st
+    end
+    to parse_query_impl(query_text, st)
+        set st.tsr_qp_src to query_text
+        set st.tsr_qp_err to ""
+        set st.tsr_qp_pos to 0
+        set st.tsr_qp_nodes to 0
+        set st.tsr_qp_caps_json to ""
+        set st.tsr_qp_units to nothing
+        set st.tsr_qp_context to nothing
+        set st.tsr_qp_ast to nothing
+        set st.tsr_qp_pred to nothing
+        if shadow_is_text(query_text) is no then
+            give back qp_fail(st, "query must be text")
+        end
+        set st.tsr_qp_len to shadow_text_length(query_text)
+        if st.tsr_qp_len < 0 then
+            give back qp_fail(st, "invalid query text")
+        end
+        if st.tsr_qp_len > MAX_QUERY_TEXT_LENGTH then
+            give back qp_fail(st, "query text exceeds maximum length")
+        end
+        set st.tsr_qp_loop to yes
+        while (st.tsr_qp_loop is yes) and (st.tsr_qp_err is "")
+            set st to qp_skip_ws(st)
+            if st.tsr_qp_pos >= st.tsr_qp_len then
+                set st.tsr_qp_loop to no
+            else if qp_is_predicate_ahead(st) is yes then
+                set st.tsr_qp_pos to st.tsr_qp_pos + 1
+                set st to qp_skip_ws(st)
+                set st to qp_parse_predicate_impl(st, 0)
+                if st.tsr_qp_err is "" then
+                    if st.tsr_qp_units is nothing then
+                        set st to qp_fail(st, "predicate without preceding pattern")
+                    else
+                        set st.tsr_qp_units to {value: {pattern: st.tsr_qp_units.value.pattern, preds: {value: st.tsr_qp_pred, next: st.tsr_qp_units.value.preds}}, next: st.tsr_qp_units.next}
+                    end
+                end
+            else
+                set st to query_parse_pattern_impl(st, 0)
+                if (st.tsr_qp_err is "") and (st.tsr_qp_ast is nothing) then
+                    set st to qp_fail(st, "empty query pattern")
+                end
+                if st.tsr_qp_err is "" then
+                    set st.tsr_qp_units to {value: {pattern: st.tsr_qp_ast, preds: nothing}, next: st.tsr_qp_units}
+                end
+            end
+        end
+        if st.tsr_qp_err is not "" then
+            give back st
+        end
+        set st to qp_units_to_list_impl(st)
+        give back st
+    end
+    to parse_query_caps(tsr_caps_json)
+        if tsr_caps_json is "" then
+            give back []
+        end
+        give back json.parse("[" + tsr_caps_json + "]")
+    end
+    to parse_query_patterns(tsr_units_list)
+        give back list.map(tsr_units_list, to (tsr_qp_unit_item) give back tsr_qp_unit_item.pattern end)
+    end
+    to parse_query_report_from_state(tsr_state)
+        if tsr_state.tsr_qp_err is not "" then
+            give back {ok: no, patterns: [], units: [], captures: [], pattern_count: 0, node_count: 0, safe: no, error: tsr_state.tsr_qp_err}
+        end
+        give back {ok: yes, patterns: parse_query_patterns(tsr_state.tsr_qp_units_list), units: tsr_state.tsr_qp_units_list, captures: parse_query_caps(tsr_state.tsr_qp_caps_json), pattern_count: shadow_len(tsr_state.tsr_qp_units_list), node_count: tsr_state.tsr_qp_nodes, safe: yes, error: ""}
+    end
+    to parse_query(query_text)
+        give back parse_query_report_from_state(parse_query_impl(query_text, {tsr_qp_src: nothing, tsr_qp_len: nothing, tsr_qp_pos: nothing, tsr_qp_ch: nothing, tsr_qp_ch2: nothing, tsr_qp_err: nothing, tsr_qp_depth: nothing, tsr_qp_nodes: nothing, tsr_qp_caps_json: nothing, tsr_qp_units: nothing, tsr_qp_context: nothing, tsr_qp_ast: nothing, tsr_qp_pred: nothing, tsr_qp_tok: nothing, tsr_qp_loop: nothing, tsr_qp_loop2: nothing, tsr_qp_closed: nothing, tsr_qp_head: nothing, tsr_qp_head_named: nothing, tsr_qp_field: nothing, tsr_qp_saved_pos: nothing, tsr_qp_tmp_pos: nothing, tsr_qp_tmp_ch: nothing, tsr_qp_sfx_caps: nothing, tsr_qp_pname: nothing, tsr_qp_args_json: nothing, tsr_qp_regex_arg: nothing, tsr_qp_ll_cur: nothing, tsr_qp_units_json: nothing, tsr_qp_units_list: nothing}))
+    end
+    to query_parse(query_text)
+        give back parse_query(query_text)
+    end
+    to query_span_contains(outer, inner)
+        if (outer is nothing) or (inner is nothing) then
+            give back no
+        end
+        if outer.start_byte > inner.start_byte then
+            give back no
+        end
+        if inner.end_byte > outer.end_byte then
+            give back no
+        end
+        give back yes
+    end
+    to query_span_strict_contains(outer, inner)
+        if query_span_contains(outer, inner) is no then
+            give back no
+        end
+        if (outer.start_byte is inner.start_byte) and (outer.end_byte is inner.end_byte) then
+            if outer.end_byte is outer.start_byte then
+                give back no
+            end
+        end
+        give back yes
+    end
+    to query_is_direct_child_impl(tree, parent_index, child_index, st)
+        if child_index <= parent_index then
+            give back no
+        end
+        if (parent_index < 0) or (child_index >= shadow_len(tree.nodes)) then
+            give back no
+        end
+        set st.tsr_qc_parent to tree.nodes[parent_index]
+        set st.tsr_qc_child to tree.nodes[child_index]
+        if query_span_contains(st.tsr_qc_parent, st.tsr_qc_child) is no then
+            give back no
+        end
+        if not (st.tsr_qc_child.parent is nothing) then
+            if st.tsr_qc_child.parent is st.tsr_qc_parent.id then
+                give back yes
+            end
+            give back no
+        end
+        set st.tsr_qc_k to parent_index + 1
+        while st.tsr_qc_k < child_index
+            if query_span_strict_contains(tree.nodes[st.tsr_qc_k], st.tsr_qc_child) is yes then
+                if query_span_contains(st.tsr_qc_parent, tree.nodes[st.tsr_qc_k]) is yes then
+                    give back no
+                end
+            end
+            set st.tsr_qc_k to st.tsr_qc_k + 1
+        end
+        give back yes
+    end
+    to query_add_captures(st, tsr_pat, tsr_node)
+        set st.tsr_qm_cap_i to 0
+        while st.tsr_qm_cap_i < shadow_len(tsr_pat.captures)
+            set st.tsr_qm_cap_name to tsr_pat.captures[st.tsr_qm_cap_i]
+            set st.tsr_qm_caps to {value: {name: st.tsr_qm_cap_name, id: tsr_node.id, kind: tsr_node.kind, named: tsr_node.named}, next: st.tsr_qm_caps}
+            set st.tsr_qm_cap_i to st.tsr_qm_cap_i + 1
+        end
+        give back st
+    end
+    to query_match_node_impl(tsr_pat, tree, tsr_index, tsr_depth, st)
+        set st.tsr_qm_work to st.tsr_qm_work + 1
+        if st.tsr_qm_work > st.tsr_qm_limit then
+            set st.tsr_qm_budget to yes
+            set st.tsr_qm_matched to no
+            give back st
+        end
+        set st.tsr_qm_matched to no
+        if (tsr_depth > MAX_QUERY_AST_DEPTH) or (tsr_index < 0) or (tsr_index >= shadow_len(tree.nodes)) then
+            give back st
+        end
+        set st.tsr_qm_node to tree.nodes[tsr_index]
+        if tsr_pat.tag is "predicate" then
+            give back st
+        end
+        if tsr_pat.tag is "any" then
+            set st.tsr_qm_matched to yes
+            set st to query_add_captures(st, tsr_pat, st.tsr_qm_node)
+        else if tsr_pat.tag is "node" then
+            if tsr_pat.kind is "_" then
+                set st.tsr_qm_matched to yes
+            else if (st.tsr_qm_node.named is yes) and (st.tsr_qm_node.kind is tsr_pat.kind) then
+                set st.tsr_qm_matched to yes
+            end
+            if st.tsr_qm_matched is yes then
+                set st to query_add_captures(st, tsr_pat, st.tsr_qm_node)
+            end
+        else if tsr_pat.tag is "anonymous" then
+            if (st.tsr_qm_node.named is no) and (st.tsr_qm_node.kind is tsr_pat.kind) then
+                set st.tsr_qm_matched to yes
+                set st to query_add_captures(st, tsr_pat, st.tsr_qm_node)
+            end
+        else if tsr_pat.tag is "any_of" then
+            set st.tsr_qm_alt_i to 0
+            while st.tsr_qm_alt_i < shadow_len(tsr_pat.children)
+                set st.tsr_qm_caps_saved to st.tsr_qm_caps
+                set st to query_match_node_impl(tsr_pat.children[st.tsr_qm_alt_i], tree, tsr_index, tsr_depth + 1, st)
+                if st.tsr_qm_matched is yes then
+                    set st.tsr_qm_alt_i to shadow_len(tsr_pat.children)
+                else
+                    set st.tsr_qm_caps to st.tsr_qm_caps_saved
+                    set st.tsr_qm_alt_i to st.tsr_qm_alt_i + 1
+                end
+            end
+        end
+        if (st.tsr_qm_matched is no) or (tsr_pat.tag is not "node") then
+            give back st
+        end
+        // Field constraints: each named field must match a direct child.
+        set st.tsr_qm_field_i to 0
+        while (st.tsr_qm_field_i < shadow_len(tsr_pat.fields)) and (st.tsr_qm_matched is yes)
+            set st.tsr_qm_field_spec to tsr_pat.fields[st.tsr_qm_field_i]
+            set st.tsr_qm_found to no
+            set st.tsr_qm_scan to tsr_index + 1
+            while (st.tsr_qm_scan < shadow_len(tree.nodes)) and (st.tsr_qm_found is no) and (st.tsr_qm_budget is no)
+                set st.tsr_qm_cand to tree.nodes[st.tsr_qm_scan]
+                if st.tsr_qm_cand.start_byte > st.tsr_qm_node.end_byte then
+                    set st.tsr_qm_scan to shadow_len(tree.nodes)
+                else if (st.tsr_qm_cand.field is not nothing) and (st.tsr_qm_cand.field is st.tsr_qm_field_spec.field) and (query_is_direct_child_impl(tree, tsr_index, st.tsr_qm_scan, st) is yes) then
+                    set st.tsr_qm_caps_saved to st.tsr_qm_caps
+                    set st to query_match_node_impl(st.tsr_qm_field_spec.pattern, tree, st.tsr_qm_scan, tsr_depth + 1, st)
+                    if st.tsr_qm_matched is yes then
+                        set st.tsr_qm_found to yes
+                    else
+                        set st.tsr_qm_caps to st.tsr_qm_caps_saved
+                        set st.tsr_qm_scan to st.tsr_qm_scan + 1
+                    end
+                else
+                    set st.tsr_qm_scan to st.tsr_qm_scan + 1
+                end
+            end
+            if st.tsr_qm_found is no then
+                set st.tsr_qm_matched to no
+            end
+            set st.tsr_qm_field_i to st.tsr_qm_field_i + 1
+        end
+        if (st.tsr_qm_matched is no) or (st.tsr_qm_budget is yes) then
+            give back st
+        end
+        // Ordered child patterns with optional quantifiers.
+        set st.tsr_qm_cursor to tsr_index + 1
+        set st.tsr_qm_child_i to 0
+        while (st.tsr_qm_child_i < shadow_len(tsr_pat.children)) and (st.tsr_qm_matched is yes) and (st.tsr_qm_budget is no)
+            set st.tsr_qm_child_spec to tsr_pat.children[st.tsr_qm_child_i]
+            set st.tsr_qm_child_q to st.tsr_qm_child_spec.quantifier
+            set st.tsr_qm_found_count to 0
+            set st.tsr_qm_need_more to yes
+            while (st.tsr_qm_need_more is yes) and (st.tsr_qm_budget is no)
+                set st.tsr_qm_found to no
+                set st.tsr_qm_scan to st.tsr_qm_cursor
+                while (st.tsr_qm_scan < shadow_len(tree.nodes)) and (st.tsr_qm_found is no) and (st.tsr_qm_budget is no)
+                    set st.tsr_qm_cand to tree.nodes[st.tsr_qm_scan]
+                    if st.tsr_qm_cand.start_byte > st.tsr_qm_node.end_byte then
+                        set st.tsr_qm_scan to shadow_len(tree.nodes)
+                    else if query_is_direct_child_impl(tree, tsr_index, st.tsr_qm_scan, st) is yes then
+                        set st.tsr_qm_caps_saved to st.tsr_qm_caps
+                        set st to query_match_node_impl(st.tsr_qm_child_spec, tree, st.tsr_qm_scan, tsr_depth + 1, st)
+                        if st.tsr_qm_matched is yes then
+                            set st.tsr_qm_found to yes
+                            set st.tsr_qm_cursor to st.tsr_qm_scan + 1
+                            set st.tsr_qm_found_count to st.tsr_qm_found_count + 1
+                        else
+                            set st.tsr_qm_caps to st.tsr_qm_caps_saved
+                            set st.tsr_qm_scan to st.tsr_qm_scan + 1
+                        end
+                    else
+                        set st.tsr_qm_scan to st.tsr_qm_scan + 1
+                    end
+                end
+                if st.tsr_qm_found is no then
+                    set st.tsr_qm_need_more to no
+                else if (st.tsr_qm_child_q is "*") or (st.tsr_qm_child_q is "+") then
+                    set st.tsr_qm_need_more to yes
+                else
+                    set st.tsr_qm_need_more to no
+                end
+            end
+            if (st.tsr_qm_child_q is not "?") and (st.tsr_qm_child_q is not "*") then
+                if st.tsr_qm_found_count < 1 then
+                    set st.tsr_qm_matched to no
+                end
+            end
+            set st.tsr_qm_child_i to st.tsr_qm_child_i + 1
+        end
+        give back st
+    end
+    to query_find_capture_value(caps_linked, cap_name, st)
+        set st.tsr_qf_found to no
+        set st.tsr_qf_value to nothing
+        set st.tsr_qf_cur to caps_linked
+        while (not (st.tsr_qf_cur is nothing)) and (st.tsr_qf_found is no)
+            if st.tsr_qf_cur.value.name is cap_name then
+                set st.tsr_qf_found to yes
+                set st.tsr_qf_value to st.tsr_qf_cur.value
+            end
+            set st.tsr_qf_cur to st.tsr_qf_cur.next
+        end
+        give back st
+    end
+    to query_eval_predicates_impl(tsr_preds, st)
+        set st.tsr_qe_ok to yes
+        set st.tsr_qe_cur to tsr_preds
+        while (not (st.tsr_qe_cur is nothing)) and (st.tsr_qe_ok is yes)
+            set st.tsr_qe_pred to st.tsr_qe_cur.value
+            set st.tsr_qe_args to st.tsr_qe_pred.children
+            if shadow_len(st.tsr_qe_args) < 1 then
+                set st.tsr_qe_ok to no
+            else if st.tsr_qe_args[0].kind is not "capture" then
+                set st.tsr_qe_ok to no
+            else
+                set st to query_find_capture_value(st.tsr_qm_caps, st.tsr_qe_args[0].value, st)
+                if st.tsr_qf_found is no then
+                    set st.tsr_qe_ok to no
+                else
+                    set st.tsr_qe_cap to st.tsr_qf_value
+                    set st.tsr_qe_pname to st.tsr_qe_pred.kind
+                    if st.tsr_qe_pname is "#not-match?" or st.tsr_qe_pname is "#match?" then
+                        // Regex predicate execution is intentionally disabled in
+                        // the binding; parsing rejected unsafe patterns and
+                        // execution fails closed rather than running an engine.
+                        set st.tsr_qe_ok to no
+                    else if (st.tsr_qe_pname is "#eq?") or (st.tsr_qe_pname is "#not-eq?") then
+                        if shadow_len(st.tsr_qe_args) < 2 then
+                            set st.tsr_qe_ok to no
+                        else if st.tsr_qe_args[1].kind is "string" then
+                            if st.tsr_qe_cap.kind is st.tsr_qe_args[1].value then
+                                set st.tsr_qe_ok to (st.tsr_qe_pname is "#eq?")
+                            else
+                                set st.tsr_qe_ok to (st.tsr_qe_pname is "#not-eq?")
+                            end
+                        else
+                            set st.tsr_qe_ok to no
+                        end
+                    else if (st.tsr_qe_pname is "#is?") or (st.tsr_qe_pname is "#is-not?") then
+                        if shadow_len(st.tsr_qe_args) < 2 then
+                            set st.tsr_qe_ok to no
+                        else if st.tsr_qe_args[1].kind is "symbol" then
+                            if st.tsr_qe_args[1].value is "named" then
+                                set st.tsr_qe_ok to ((st.tsr_qe_cap.named is yes) is (st.tsr_qe_pname is "#is?"))
+                            else if st.tsr_qe_args[1].value is "anonymous" then
+                                set st.tsr_qe_ok to ((st.tsr_qe_cap.named is no) is (st.tsr_qe_pname is "#is?"))
+                            else
+                                set st.tsr_qe_ok to no
+                            end
+                        else
+                            set st.tsr_qe_ok to no
+                        end
+                    else if (st.tsr_qe_pname is "#any-of?") or (st.tsr_qe_pname is "#not-any-of?") then
+                        if shadow_len(st.tsr_qe_args) < 2 then
+                            set st.tsr_qe_ok to no
+                        else
+                            set st.tsr_qe_arg_i to 1
+                            set st.tsr_qe_any to no
+                            while st.tsr_qe_arg_i < shadow_len(st.tsr_qe_args)
+                                if (st.tsr_qe_args[st.tsr_qe_arg_i].kind is "string") and (st.tsr_qe_args[st.tsr_qe_arg_i].value is st.tsr_qe_cap.kind) then
+                                    set st.tsr_qe_any to yes
+                                end
+                                set st.tsr_qe_arg_i to st.tsr_qe_arg_i + 1
+                            end
+                            if st.tsr_qe_pname is "#any-of?" then
+                                set st.tsr_qe_ok to st.tsr_qe_any
+                            else if st.tsr_qe_any is yes then
+                                set st.tsr_qe_ok to no
+                            else
+                                set st.tsr_qe_ok to yes
+                            end
+                        end
+                    else
+                        set st.tsr_qe_ok to no
+                    end
+                end
+            end
+            set st.tsr_qe_cur to st.tsr_qe_cur.next
+        end
+        give back st
+    end
+    to query_caps_list_impl(st)
+        set st.tsr_qc_cur to st.tsr_qm_caps
+        set st.tsr_qc_json to ""
+        while not (st.tsr_qc_cur is nothing)
+            set st.tsr_qc_json to qp_json_append(st.tsr_qc_json, json.stringify(st.tsr_qc_cur.value))
+            set st.tsr_qc_cur to st.tsr_qc_cur.next
+        end
+        set st.tsr_qc_list to json.parse("[" + st.tsr_qc_json + "]")
+        give back st
+    end
+    to query_text_eval_impl(tsr_query_text, syntax_tree, st)
+        set st.tsr_qt_report to parse_query(tsr_query_text)
+        if st.tsr_qt_report.ok is no then
+            shadow_reject("TreeSitterRedblue: " + st.tsr_qt_report.error)
+        end
+        if tree_valid(syntax_tree) is no then
+            shadow_reject("TreeSitterRedblue: invalid syntax tree")
+        end
+        set st.tsr_qt_work_limit to MAX_QUERY_WORK + shadow_len(syntax_tree.nodes) * MAX_QUERY_WORK_PER_TREE_NODE
+        set st.tsr_qt_results_json to ""
+        set st.tsr_qt_unit_i to 0
+        while st.tsr_qt_unit_i < shadow_len(st.tsr_qt_report.units)
+            set st.tsr_qt_unit to st.tsr_qt_report.units[st.tsr_qt_unit_i]
+            set st.tsr_qt_node_i to 0
+            while st.tsr_qt_node_i < shadow_len(syntax_tree.nodes)
+                if (st.tsr_qt_unit.pattern.children is not []) or (st.tsr_qt_unit.pattern.fields is not []) then
+                    if shadow_len(syntax_tree.nodes) > 256 then
+                        shadow_reject("TreeSitterRedblue: hierarchical query exceeds tree-size budget")
+                    end
+                end
+                set st.tsr_qm_work to 0
+                set st.tsr_qm_limit to st.tsr_qt_work_limit
+                set st.tsr_qm_budget to no
+                set st.tsr_qm_caps to nothing
+                set st.tsr_qm_matched to no
+                set st to query_match_node_impl(st.tsr_qt_unit.pattern, syntax_tree, st.tsr_qt_node_i, 0, st)
+                if st.tsr_qm_budget is yes then
+                    shadow_reject("TreeSitterRedblue: query work budget exceeded")
+                end
+                if st.tsr_qm_matched is yes then
+                    set st to query_eval_predicates_impl(st.tsr_qt_unit.preds, st)
+                    if st.tsr_qe_ok is yes then
+                        set st to query_caps_list_impl(st)
+                        set st.tsr_qt_ids to list.map(st.tsr_qc_list, to (tsr_qt_cap_item) give back tsr_qt_cap_item.id end)
+                        set st.tsr_qt_results_json to qp_json_append(st.tsr_qt_results_json, json.stringify({pattern_index: st.tsr_qt_unit_i, captures: st.tsr_qc_list, ids: st.tsr_qt_ids}))
+                    end
+                end
+                set st.tsr_qt_node_i to st.tsr_qt_node_i + 1
+            end
+            set st.tsr_qt_unit_i to st.tsr_qt_unit_i + 1
+        end
+        set st.tsr_qt_results to json.parse("[" + st.tsr_qt_results_json + "]")
+        give back st
+    end
+    to query_text_state()
+        give back {tsr_qt_report: nothing, tsr_qt_work_limit: nothing, tsr_qt_results_json: nothing, tsr_qt_unit_i: nothing, tsr_qt_unit: nothing, tsr_qt_node_i: nothing, tsr_qt_ids: nothing, tsr_qt_results: nothing, tsr_qm_work: nothing, tsr_qm_limit: nothing, tsr_qm_budget: nothing, tsr_qm_caps: nothing, tsr_qm_matched: nothing, tsr_qm_cap_i: nothing, tsr_qm_cap_name: nothing, tsr_qm_node: nothing, tsr_qm_alt_i: nothing, tsr_qm_caps_saved: nothing, tsr_qm_field_i: nothing, tsr_qm_field_spec: nothing, tsr_qm_found: nothing, tsr_qm_scan: nothing, tsr_qm_cand: nothing, tsr_qm_cursor: nothing, tsr_qm_child_i: nothing, tsr_qm_child_spec: nothing, tsr_qm_child_q: nothing, tsr_qm_found_count: nothing, tsr_qm_need_more: nothing, tsr_qc_parent: nothing, tsr_qc_child: nothing, tsr_qc_k: nothing, tsr_qf_found: nothing, tsr_qf_value: nothing, tsr_qf_cur: nothing, tsr_qe_ok: nothing, tsr_qe_cur: nothing, tsr_qe_pred: nothing, tsr_qe_args: nothing, tsr_qe_cap: nothing, tsr_qe_pname: nothing, tsr_qe_arg_i: nothing, tsr_qe_any: nothing, tsr_qc_cur: nothing, tsr_qc_json: nothing, tsr_qc_list: nothing}
+    end
+    to query_text(query_text, syntax_tree)
+        give back query_text_eval_impl(query_text, syntax_tree, query_text_state()).tsr_qt_results
+    end
+    to query_text_result_from_state(tsr_state)
+        give back {ok: yes, matches: tsr_state.tsr_qt_results, query: tsr_state.tsr_qt_report}
+    end
+    to query_text_result(query_text, syntax_tree)
+        give back query_text_result_from_state(query_text_eval_impl(query_text, syntax_tree, query_text_state()))
+    end
+    to captures_text_flatten_impl(tsr_matches, st)
+        set st.tsr_ct_json to ""
+        set st.tsr_ct_i to 0
+        while st.tsr_ct_i < shadow_len(tsr_matches)
+            set st.tsr_ct_match to tsr_matches[st.tsr_ct_i]
+            set st.tsr_ct_j to 0
+            while st.tsr_ct_j < shadow_len(st.tsr_ct_match.captures)
+                set st.tsr_ct_json to qp_json_append(st.tsr_ct_json, json.stringify(st.tsr_ct_match.captures[st.tsr_ct_j]))
+                set st.tsr_ct_j to st.tsr_ct_j + 1
+            end
+            set st.tsr_ct_i to st.tsr_ct_i + 1
+        end
+        set st.tsr_ct_list to json.parse("[" + st.tsr_ct_json + "]")
+        give back st.tsr_ct_list
+    end
+    to captures_text(query_text, syntax_tree)
+        give back captures_text_flatten_impl(query_text(query_text, syntax_tree), {tsr_ct_json: nothing, tsr_ct_i: nothing, tsr_ct_match: nothing, tsr_ct_j: nothing, tsr_ct_list: nothing})
+    end
+    export source_byte_limit, tree_node_limit, query_work_limit, whole_nonnegative, byte_value_valid, byte_canonical_text_valid, kind_valid, anonymous_kind_valid, field_valid, escape_kind_display, regex_pattern_safe, parse_query, query_parse, query_text, query_text_result, captures_text, copy_node, node, node_with_relations, tree, tree_with_source, any_pattern, named_pattern, anonymous_pattern, both_pattern, either_pattern, span_valid, node_valid, pattern_valid, matches, utf8_continuation, utf8_valid_bytes, validate_source, byte_boundary_at_offset, byte_boundary_ok, bytes_equal, tree_valid, tree_valid_result, query_structural, query, captures_structural, captures, query_byte_safe, captures_byte_safe, all_spans_valid
+end

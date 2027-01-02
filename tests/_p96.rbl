@@ -1,0 +1,17 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: boolean and container node ids and wrong-typed source bytes are rejected"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(yes, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(no, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node([], "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node({}, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", 1, 0, 1)) to be no
+    set n to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], [yes])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], [[]])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], {})) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n], [97, 98])) to be yes
+end
+

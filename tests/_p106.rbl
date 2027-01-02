@@ -1,0 +1,43 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: non-finite construction refusal, boolean ids and malformed node elements reject"
+    import TreeSitterRedblue
+    set nan_id_caught to no
+    try
+        set ignored_nan_id to 0 / 0
+    catch error
+        set nan_id_caught to yes
+    end
+    expect nan_id_caught to be yes
+    set inf_id_caught to no
+    try
+        set ignored_inf_id to 1 / 0
+    catch error
+        set inf_id_caught to yes
+    end
+    expect inf_id_caught to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(1e308, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", yes, 1e308, 1)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 1e308, 1)])) to be no
+    set caught_nan to no
+    try
+        set ignored_nan to TreeSitterRedblue.matches(TreeSitterRedblue.any_pattern(), {id: 0, kind: "x", named: yes, start_byte: 1e308, end_byte: 1})
+    catch error
+        set caught_nan to yes
+    end
+    expect caught_nan to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0 - 1e308, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(yes, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "x", 1, 0, 1)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1), nothing])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1), {id: 1}])) to be no
+    set caught to no
+    try
+        set ignored to TreeSitterRedblue.query(TreeSitterRedblue.any_pattern(), TreeSitterRedblue.tree([nothing]))
+    catch error
+        set caught to yes
+    end
+    expect caught to be yes
+end
+

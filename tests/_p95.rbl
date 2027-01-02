@@ -1,0 +1,46 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: wrong-typed pattern tags and missing composite fields are rejected everywhere"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set src to TreeSitterRedblue.tree([n])
+    set bad_patterns to [
+        {tag: 7},
+        {tag: yes},
+        {tag: nothing},
+        {tag: []},
+        {tag: "both", left: TreeSitterRedblue.any_pattern()},
+        {tag: "either", right: TreeSitterRedblue.any_pattern()},
+        {tag: "both", left: 3, right: TreeSitterRedblue.any_pattern()},
+        {tag: "either", left: TreeSitterRedblue.any_pattern(), right: "any"},
+        {tag: "named", kind: []},
+        {tag: "anonymous", kind: yes}
+    ]
+    for each p in bad_patterns
+        expect TreeSitterRedblue.pattern_valid(p) to be no
+        set caught to no
+        try
+            set ignored to TreeSitterRedblue.matches(p, n)
+        catch error
+            set caught to yes
+        end
+        expect caught to be yes
+        set caught_query to no
+        try
+            set ignored_query to TreeSitterRedblue.query(p, src)
+        catch error
+            set caught_query to yes
+        end
+        expect caught_query to be yes
+        set caught_captures to no
+        try
+            set ignored_captures to TreeSitterRedblue.captures(p, src)
+        catch error
+            set caught_captures to yes
+        end
+        expect caught_captures to be yes
+        expect TreeSitterRedblue.all_spans_valid(p, src) to be no
+    end
+end
+

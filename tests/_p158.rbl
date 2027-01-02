@@ -1,0 +1,33 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: default query/captures reject trees without proven byte boundaries"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "id", yes, 0, 1)
+    set p to TreeSitterRedblue.named_pattern("id")
+    set no_source to {nodes: [n]}
+    set numeric_only to {nodes: [n], source_length: 1}
+    for each t in [no_source, numeric_only]
+        expect TreeSitterRedblue.tree_valid(t) to be yes
+        set cq to no
+        try
+            set ignored to TreeSitterRedblue.query(p, t)
+        catch error
+            set cq to yes
+        end
+        expect cq to be yes
+        set cc to no
+        try
+            set ignored2 to TreeSitterRedblue.captures(p, t)
+        catch error
+            set cc to yes
+        end
+        expect cc to be yes
+        expect TreeSitterRedblue.query_structural(p, t) to be [n]
+        expect TreeSitterRedblue.captures_structural(p, t) to be [0]
+    end
+    set with_bytes to TreeSitterRedblue.tree([n], "x")
+    expect TreeSitterRedblue.query(p, with_bytes) to be [n]
+    expect TreeSitterRedblue.captures(p, with_bytes) to be [0]
+end
+

@@ -1,0 +1,24 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: tree_valid_result tracks validated byte-bearing aliases only"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    set no_source_info to TreeSitterRedblue.tree_valid_result({nodes: [n]})
+    expect no_source_info.ok to be yes
+    expect no_source_info.bounded to be no
+    expect no_source_info.boundaries to be no
+    set numeric_info to TreeSitterRedblue.tree_valid_result({nodes: [n], source: 1, source_length: 1})
+    expect numeric_info.ok to be yes
+    expect numeric_info.bounded to be no
+    expect numeric_info.boundaries to be no
+    set bytes_info to TreeSitterRedblue.tree_valid_result({nodes: [n], source_length: 1, source_bytes: [97]})
+    expect bytes_info.ok to be yes
+    expect bytes_info.bounded to be yes
+    expect bytes_info.boundaries to be yes
+    set rejected_info to TreeSitterRedblue.tree_valid_result({nodes: [n], source: "ab", source_length: 1})
+    expect rejected_info.ok to be no
+    expect rejected_info.bounded to be no
+    expect rejected_info.boundaries to be no
+end
+

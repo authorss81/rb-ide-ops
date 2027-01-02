@@ -1,0 +1,32 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: MAX_BYTE_OFFSET boundary is enforced for ids spans and source"
+    import TreeSitterRedblue
+    set max_ok to 2147483647
+    set too_big to 2147483648
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(max_ok, "x", yes, max_ok, max_ok)) to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(too_big, "x", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.span_valid(TreeSitterRedblue.node(0, "x", yes, 0, too_big)) to be no
+    // Source metadata is additionally bounded by MAX_SOURCE_BYTES even though
+    // node ids/spans remain addressable up to MAX_BYTE_OFFSET.
+    expect TreeSitterRedblue.source_byte_limit() to be 1048576
+    set limit to TreeSitterRedblue.source_byte_limit()
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], max_ok)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], too_big)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, limit)], limit)) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], limit)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], limit + 1)) to be no
+    // A tree without source metadata cannot rely on MAX_BYTE_OFFSET alone:
+    // spans above MAX_SOURCE_BYTES are rejected and tree_valid_result flags
+    // bounded=no for all no-source trees (even small ones).
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(max_ok, "x", yes, max_ok - 1, max_ok)])) to be no
+    set bounded_tree to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)])
+    expect TreeSitterRedblue.tree_valid_result(bounded_tree).ok to be yes
+    expect TreeSitterRedblue.tree_valid_result(bounded_tree).bounded to be no
+    set sourced_tree to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], "a")
+    expect TreeSitterRedblue.tree_valid_result(sourced_tree).ok to be yes
+    expect TreeSitterRedblue.tree_valid_result(sourced_tree).bounded to be yes
+    expect TreeSitterRedblue.tree_valid_result(sourced_tree).boundaries to be yes
+end
+

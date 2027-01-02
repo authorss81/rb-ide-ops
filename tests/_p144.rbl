@@ -1,0 +1,36 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: complete Unicode format controls and unsupported source aliases reject"
+    import TreeSitterRedblue
+    // Additional General_Category Cf / bidi controls across Unicode planes.
+    expect TreeSitterRedblue.kind_valid("a\u0600b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u0605b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u06ddb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u070fb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u0890b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u0891b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u08e2b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u180eb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u202cb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u2060b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u2064b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u206fb") to be no
+    expect TreeSitterRedblue.kind_valid("a\ufff9b") to be no
+    expect TreeSitterRedblue.kind_valid("a\ufffbb") to be no
+    // Ordinary Arabic/Devanagari identifiers remain valid.
+    expect TreeSitterRedblue.kind_valid("a\u0628b") to be yes
+    expect TreeSitterRedblue.kind_valid("ident😀") to be yes
+    set n to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    // Unknown source-like aliases reject even with innocuous values.
+    expect TreeSitterRedblue.tree_valid({nodes: [n], sourceBytes: [97]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], sourceText: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], sourceLength: 1}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source_document: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], document_text: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], text: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], bytes: [97]}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], input: "a"}) to be no
+    expect TreeSitterRedblue.tree_valid({nodes: [n], source: "a", source_length: 1}) to be yes
+end
+

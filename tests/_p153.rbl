@@ -1,0 +1,59 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: boundary-safe query and captures contract requires byte proof"
+    import TreeSitterRedblue
+    set n to TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    set p to TreeSitterRedblue.named_pattern("call")
+    set byte_tree to TreeSitterRedblue.tree([n], "call")
+    expect TreeSitterRedblue.query_byte_safe(p, byte_tree) to be [n]
+    expect TreeSitterRedblue.captures_byte_safe(p, byte_tree) to be [0]
+    set numeric_tree to {nodes: [n], source_length: 4}
+    expect TreeSitterRedblue.tree_valid_result(numeric_tree).boundaries to be no
+    // Structural APIs remain available explicitly for non-boundary-checked traversals.
+    expect TreeSitterRedblue.query_structural(p, numeric_tree) to be [n]
+    expect TreeSitterRedblue.captures_structural(p, numeric_tree) to be [0]
+    // Default high-level query/captures are boundary-safe and require proven byte boundaries.
+    set caught_q_default to no
+    try
+        set ignored_q_default to TreeSitterRedblue.query(p, numeric_tree)
+    catch error
+        set caught_q_default to yes
+    end
+    expect caught_q_default to be yes
+    set caught_c_default to no
+    try
+        set ignored_c_default to TreeSitterRedblue.captures(p, numeric_tree)
+    catch error
+        set caught_c_default to yes
+    end
+    expect caught_c_default to be yes
+    for each unsafe_tree in [numeric_tree, {nodes: [n]}]
+        set caught_qs to no
+        try
+            set ignored_qs to TreeSitterRedblue.query_byte_safe(p, unsafe_tree)
+        catch error
+            set caught_qs to yes
+        end
+        expect caught_qs to be yes
+        set caught_cs to no
+        try
+            set ignored_cs to TreeSitterRedblue.captures_byte_safe(p, unsafe_tree)
+        catch error
+            set caught_cs to yes
+        end
+        expect caught_cs to be yes
+    end
+    set split_tree to {nodes: [TreeSitterRedblue.node(0, "split", yes, 1, 1)], source_length: 2}
+    expect TreeSitterRedblue.tree_valid(split_tree) to be no
+    set caught_split to no
+    try
+        set ignored_split to TreeSitterRedblue.query_byte_safe(p, split_tree)
+    catch error
+        set caught_split to yes
+    end
+    expect caught_split to be yes
+    set byte_split_tree to {nodes: [TreeSitterRedblue.node(0, "split", yes, 1, 1)], source_bytes: [195, 169]}
+    expect TreeSitterRedblue.tree_valid(byte_split_tree) to be no
+end
+

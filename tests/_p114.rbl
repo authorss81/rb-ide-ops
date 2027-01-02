@@ -1,0 +1,39 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: four-byte UTF-8 spans and malformed sequences are enforced"
+    import TreeSitterRedblue
+    set emoji to "a😀"
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "root", yes, 0, 5),
+        TreeSitterRedblue.node(1, "a", yes, 0, 1),
+        TreeSitterRedblue.node(2, "emoji", yes, 1, 5)
+    ], emoji)) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "split_emoji", yes, 1, 2)
+    ], emoji)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "split_emoji", yes, 2, 5)
+    ], emoji)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "point_inside_emoji", yes, 2, 2)
+    ], emoji)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "x", yes, 0, 2)
+    ], [192, 174])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "x", yes, 0, 3)
+    ], [237, 160, 128])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "x", yes, 0, 4)
+    ], [244, 144, 128, 128])) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "x", yes, 0, 3)
+    ], [224, 160])) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(5, bytes.from_text(emoji)) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(2, bytes.from_text(emoji)) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [240, 159, 152, 128]) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(4, [240, 159, 152, 128]) to be yes
+    expect TreeSitterRedblue.byte_boundary_ok(1, [240, 159, 152, 128]) to be no
+end
+

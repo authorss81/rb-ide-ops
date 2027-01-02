@@ -1,0 +1,56 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: malformed Unicode text and lone surrogate encodings fail closed"
+    import TreeSitterRedblue
+    // Exported byte predicates are part of the public module surface.
+    expect TreeSitterRedblue.byte_value_valid(0) to be yes
+    expect TreeSitterRedblue.byte_value_valid(255) to be yes
+    expect TreeSitterRedblue.byte_value_valid(256) to be no
+    expect TreeSitterRedblue.byte_value_valid(65.5) to be no
+    expect TreeSitterRedblue.byte_value_valid(yes) to be no
+    expect TreeSitterRedblue.byte_value_valid("65") to be no
+    expect TreeSitterRedblue.byte_canonical_text_valid(65) to be yes
+    expect TreeSitterRedblue.byte_canonical_text_valid("65") to be no
+    // UTF-16 surrogate code points encoded as UTF-8 bytes must never validate.
+    expect TreeSitterRedblue.utf8_valid_bytes([237, 160, 128]) to be no
+    expect TreeSitterRedblue.utf8_valid_bytes([237, 191, 191]) to be no
+    expect TreeSitterRedblue.validate_source([237, 160, 128]).ok to be no
+    expect TreeSitterRedblue.validate_source([237, 191, 191]).ok to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], [237, 160, 128])) to be no
+    expect TreeSitterRedblue.byte_boundary_ok(0, [237, 160, 128]) to be no
+    // Lone surrogates cannot be produced by the lexer/JSON/bytes decoder on
+    // this runtime; if a host ever yields such a text value, the round-trip
+    // gate must reject it instead of treating repaired bytes as valid.
+    set surrogate_text to nothing
+    set parse_refused to no
+    try
+        set surrogate_text to json_parse("\"\\ud800\"")
+    catch error
+        set parse_refused to yes
+    end
+    if parse_refused is no then
+        expect TreeSitterRedblue.kind_valid(surrogate_text) to be no
+        expect TreeSitterRedblue.validate_source(surrogate_text).ok to be no
+        expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], surrogate_text)) to be no
+    else
+        expect parse_refused to be yes
+    end
+    set decode_refused to no
+    try
+        set decoded_surrogate to bytes.text([237, 160, 128])
+        expect TreeSitterRedblue.kind_valid(decoded_surrogate) to be no
+    catch error
+        set decode_refused to yes
+    end
+    // A literal U+FFFD replacement character is a valid scalar source; the
+    // round-trip gate only rejects lossy repairs of non-scalar text.  Kinds
+    // still reject U+FFFD (existing control/format policy).
+    set replacement_text to "a\ufffdb"
+    expect TreeSitterRedblue.kind_valid(replacement_text) to be no
+    expect TreeSitterRedblue.validate_source(replacement_text).ok to be yes
+    set rt_tree to TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a\u00e9b", yes, 0, 5)], replacement_text)
+    expect TreeSitterRedblue.tree_valid(rt_tree) to be yes
+    expect TreeSitterRedblue.bytes_equal([97, 239, 191, 189, 98], [97, 239, 191, 189, 98]) to be yes
+end
+

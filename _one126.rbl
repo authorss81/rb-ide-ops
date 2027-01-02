@@ -1,0 +1,40 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: query_validated validates patterns and forged trees"
+    import TreeSitterRedblue
+    set good_tree to TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "call", yes, 0, 4)
+    ], "abcd")
+    expect TreeSitterRedblue.query_validated(TreeSitterRedblue.named_pattern("call"), good_tree) to be [TreeSitterRedblue.node(0, "call", yes, 0, 4)]
+    set caught_pattern to no
+    try
+        set ignored to TreeSitterRedblue.query_validated({tag: "bogus"}, good_tree)
+    catch error
+        set caught_pattern to yes
+    end
+    expect caught_pattern to be yes
+    set forged_trees to [
+        TreeSitterRedblue.tree([TreeSitterRedblue.node(1, "a", yes, 0, 1), TreeSitterRedblue.node(1, "b", yes, 2, 3)]),
+        TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 3), TreeSitterRedblue.node(1, "b", yes, 2, 4)]),
+        TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 2, 3), TreeSitterRedblue.node(1, "b", yes, 0, 1)]),
+        TreeSitterRedblue.tree([
+            {id: 0, kind: "a", named: yes, start_byte: 0, end_byte: 2, depth: 0},
+            {id: 1, kind: "b", named: yes, start_byte: 0, end_byte: 2, depth: 0}
+        ]),
+        TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 5)], "abc"),
+        TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "a", yes, 0, 2)], [195, 40]),
+        {nodes: [TreeSitterRedblue.node(0, "a", yes, 0, -1)], source: nothing}
+    ]
+    for each forged in forged_trees
+        expect TreeSitterRedblue.tree_valid(forged) to be no
+        set caught_forged to no
+        try
+            set ignored_forged to TreeSitterRedblue.query_validated(TreeSitterRedblue.any_pattern(), forged)
+        catch error
+            set caught_forged to yes
+        end
+        expect caught_forged to be yes
+    end
+end
+

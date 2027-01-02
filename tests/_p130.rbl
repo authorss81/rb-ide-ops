@@ -1,0 +1,21 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: large nested trees and all-match queries complete linearly"
+    import TreeSitterRedblue
+    set nested_nodes to []
+    set i to 0
+    while i < 2500
+        append("nested_nodes", TreeSitterRedblue.node(i, "nested", yes, i, 5000 - i))
+        set i to i + 1
+    end
+    set nested_tree to TreeSitterRedblue.tree(nested_nodes, text.pad("", 5000, "a"))
+    expect TreeSitterRedblue.tree_valid(nested_tree) to be yes
+    set matches_all to TreeSitterRedblue.query(TreeSitterRedblue.named_pattern("nested"), nested_tree)
+    expect length(matches_all) to be 2500
+    expect matches_all[0].id to be 0
+    expect matches_all[2499].id to be 2499
+    set ids to TreeSitterRedblue.captures(TreeSitterRedblue.any_pattern(), nested_tree)
+    expect length(ids) to be 2500
+end
+

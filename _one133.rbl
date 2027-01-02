@@ -1,0 +1,100 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: exported kind_valid copy_node and validate_source helpers are total"
+    import TreeSitterRedblue
+    expect TreeSitterRedblue.kind_valid("source_file") to be yes
+    expect TreeSitterRedblue.kind_valid("ident😀") to be yes
+    expect TreeSitterRedblue.kind_valid("") to be no
+    expect TreeSitterRedblue.kind_valid(nothing) to be no
+    expect TreeSitterRedblue.kind_valid(7) to be no
+    expect TreeSitterRedblue.kind_valid(yes) to be no
+    expect TreeSitterRedblue.kind_valid([]) to be no
+    expect TreeSitterRedblue.kind_valid({}) to be no
+    expect TreeSitterRedblue.kind_valid("a\u0000b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u202eb") to be no
+    // copy_node copies only the five node fields, isolates values and stays
+    // total for non-records and partial or malformed records.
+    set copied to TreeSitterRedblue.copy_node({id: 1, kind: "call", named: yes, start_byte: 0, end_byte: 4, extra: "drop"})
+    expect copied.id to be 1
+    expect copied.kind to be "call"
+    expect copied.named to be yes
+    expect copied.start_byte to be 0
+    expect copied.end_byte to be 4
+    expect contains(keys(copied), "extra") to be no
+    expect TreeSitterRedblue.copy_node(nothing) to be nothing
+    expect TreeSitterRedblue.copy_node("raw") to be "raw"
+    expect TreeSitterRedblue.copy_node(9) to be 9
+    expect length(TreeSitterRedblue.copy_node([1, 2])) to be 2
+    set empty_copy to TreeSitterRedblue.copy_node({})
+    expect empty_copy.id to be nothing
+    expect empty_copy.kind to be nothing
+    expect empty_copy.named to be nothing
+    expect empty_copy.start_byte to be nothing
+    expect empty_copy.end_byte to be nothing
+    set partial_copy to TreeSitterRedblue.copy_node({id: 2})
+    expect partial_copy.id to be 2
+    expect TreeSitterRedblue.node_valid(partial_copy) to be no
+    set malformed_copy to TreeSitterRedblue.copy_node({id: "bad", kind: 5, named: "yes", start_byte: -1, end_byte: nothing})
+    expect malformed_copy.id to be "bad"
+    expect malformed_copy.kind to be 5
+    expect TreeSitterRedblue.node_valid(malformed_copy) to be no
+    // validate_source typed report shape and boundaries.
+    set none_info to TreeSitterRedblue.validate_source(nothing)
+    expect none_info.ok to be no
+    expect none_info.bounded to be no
+    expect none_info.length to be 0
+    expect none_info.bytes to be nothing
+    expect TreeSitterRedblue.tree_valid({nodes: [TreeSitterRedblue.node(0, "x", yes, 0, 1)], source: nothing}) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], nothing)) to be no
+    set zero_info to TreeSitterRedblue.validate_source(0)
+    expect zero_info.ok to be yes
+    expect zero_info.bounded to be no
+    expect zero_info.length to be 0
+    expect TreeSitterRedblue.validate_source(TreeSitterRedblue.source_byte_limit()).ok to be yes
+    expect TreeSitterRedblue.validate_source(TreeSitterRedblue.source_byte_limit() + 1).ok to be no
+    expect TreeSitterRedblue.validate_source(0 - 1).ok to be no
+    expect TreeSitterRedblue.validate_source(1.5).ok to be no
+    expect TreeSitterRedblue.validate_source(yes).ok to be no
+    expect TreeSitterRedblue.validate_source(no).ok to be no
+    expect TreeSitterRedblue.validate_source({}).ok to be no
+    set empty_text_info to TreeSitterRedblue.validate_source("")
+    expect empty_text_info.ok to be yes
+    expect empty_text_info.length to be 0
+    set ascii_info to TreeSitterRedblue.validate_source("a")
+    expect ascii_info.ok to be yes
+    expect ascii_info.length to be 1
+    expect ascii_info.bytes[0] to be 97
+    set utf_info to TreeSitterRedblue.validate_source("é")
+    expect utf_info.ok to be yes
+    expect utf_info.length to be 2
+    expect utf_info.bytes[0] to be 195
+    expect utf_info.bytes[1] to be 169
+    set empty_list_info to TreeSitterRedblue.validate_source([])
+    expect empty_list_info.ok to be yes
+    expect empty_list_info.length to be 0
+    set list_info to TreeSitterRedblue.validate_source([195, 169])
+    expect list_info.ok to be yes
+    expect list_info.length to be 2
+    expect TreeSitterRedblue.validate_source([195, 40]).ok to be no
+    expect TreeSitterRedblue.validate_source(["a"]).ok to be no
+    expect TreeSitterRedblue.validate_source([256]).ok to be no
+    expect TreeSitterRedblue.validate_source([195, "x", 169]).ok to be no
+    // Character length under the cap but UTF-8 byte length over the cap is
+    // rejected before constructing a full oversized byte copy.
+    set multi_byte to "é"
+    while length(multi_byte) < TreeSitterRedblue.source_byte_limit()
+        set multi_byte to multi_byte + multi_byte
+    end
+    expect length(multi_byte) to be TreeSitterRedblue.source_byte_limit()
+    set over_bytes_info to TreeSitterRedblue.validate_source(multi_byte)
+    expect over_bytes_info.ok to be no
+    expect over_bytes_info.bounded to be yes
+    expect over_bytes_info.bytes to be nothing
+    expect over_bytes_info.length to be 0
+    expect TreeSitterRedblue.validate_source(multi_byte + "a").ok to be no
+    set n_one to TreeSitterRedblue.node(0, "x", yes, 0, 1)
+    set over_text_tree to TreeSitterRedblue.tree([n_one], multi_byte)
+    expect TreeSitterRedblue.tree_valid(over_text_tree) to be no
+end
+
