@@ -1,0 +1,7 @@
+import textmate
+set m to "$" + "{"
+set i to 0
+while i < 128
+  expect textmate.is_identifier("变量_1") to be yes
+  set i to i + 1
+end

@@ -1,0 +1,1173 @@
+import rb_lsp as Lsp
+// rb-lsp acceptance and hardening suite.
+//
+// Exercises strict RFC 8259 JSON parsing/encoding, byte-correct LSP framing,
+// JSON-RPC validation and batch semantics, lifecycle transitions including
+// shutdown/exit, document-state validation, UTF-16 range edits, resource
+// bounds, and adversarial/unicode framing cases.
+
+
+to t_field(fs, key)
+  let tfi_i = 0
+  let tfi_found = nothing
+  while tfi_i < length of fs
+    if fs[tfi_i].k is key then
+      set tfi_found to fs[tfi_i].v
+      break
+    end
+    set tfi_i to tfi_i + 1
+  end
+  give tfi_found
+end
+
+to t_find_from(s, sub, start_at)
+  if start_at < 0 or start_at >= length of s then
+    give -1
+  end
+  if start_at is 0 then
+    let tff_at0 = text.index_of(s, sub)
+    if tff_at0 is nothing then
+      give -1
+    end
+    give tff_at0
+  end
+  let tff_tail = text.slice(s, start_at, (length of s) - start_at)
+  let tff_at = text.index_of(tff_tail, sub)
+  if tff_at is nothing then
+    give -1
+  end
+  give start_at + tff_at
+end
+
+to t_is_digit_ch(ch)
+  give ch is "0" or ch is "1" or ch is "2" or ch is "3" or ch is "4" or ch is "5" or ch is "6" or ch is "7" or ch is "8" or ch is "9"
+end
+
+to t_hex_digit(ch)
+  if ch is "0" then
+    give 0
+  end
+  if ch is "1" then
+    give 1
+  end
+  if ch is "2" then
+    give 2
+  end
+  if ch is "3" then
+    give 3
+  end
+  if ch is "4" then
+    give 4
+  end
+  if ch is "5" then
+    give 5
+  end
+  if ch is "6" then
+    give 6
+  end
+  if ch is "7" then
+    give 7
+  end
+  if ch is "8" then
+    give 8
+  end
+  if ch is "9" then
+    give 9
+  end
+  if ch is "a" or ch is "A" then
+    give 10
+  end
+  if ch is "b" or ch is "B" then
+    give 11
+  end
+  if ch is "c" or ch is "C" then
+    give 12
+  end
+  if ch is "d" or ch is "D" then
+    give 13
+  end
+  if ch is "e" or ch is "E" then
+    give 14
+  end
+  if ch is "f" or ch is "F" then
+    give 15
+  end
+  give -1
+end
+
+to t_fixture_utf8(cp)
+  if cp < 128 then
+    give bytes_text([cp])
+  end
+  if cp < 2048 then
+    give bytes_text([192 + floor(cp / 64), 128 + (cp % 64)])
+  end
+  if cp < 65536 then
+    give bytes_text([224 + floor(cp / 4096), 128 + (floor(cp / 64) % 64), 128 + (cp % 64)])
+  end
+  give bytes_text([240 + floor(cp / 262144), 128 + (floor(cp / 4096) % 64), 128 + (floor(cp / 64) % 64), 128 + (cp % 64)])
+end
+
+to t_parse_hex4_at(s, start)
+  if start + 3 >= length of s then
+    give -1
+  end
+  let h0 = t_hex_digit(text.slice(s, start, 1))
+  let h1 = t_hex_digit(text.slice(s, start + 1, 1))
+  let h2 = t_hex_digit(text.slice(s, start + 2, 1))
+  let h3 = t_hex_digit(text.slice(s, start + 3, 1))
+  if h0 < 0 or h1 < 0 or h2 < 0 or h3 < 0 then
+    give -1
+  end
+  give h0 * 4096 + h1 * 256 + h2 * 16 + h3
+end
+
+// Strict independent JSON fixture oracle: a small recursive-descent parser
+// implemented only with text/bytes primitives.  It never calls production
+// Lsp.json_parse, so parser bugs cannot hide behind a symmetric test oracle.
+to t_char(s, i)
+  if i < 0 or i >= length of s then
+    give ""
+  end
+  give text.slice(s, i, 1)
+end
+
+to t_fixture_skip_ws(s, i)
+  let tfs_i = i
+  let tfs_n = length of s
+  while tfs_i < tfs_n
+    let tfs_c = t_char(s, tfs_i)
+    if tfs_c is not " " and tfs_c is not "\t" and tfs_c is not "\n" and tfs_c is not "\r" then
+      break
+    end
+    set tfs_i to tfs_i + 1
+  end
+  give tfs_i
+end
+
+to t_fixture_has_control(s)
+  let tfhc_b = bytes.from_text(s)
+  let tfhc_i = 0
+  while tfhc_i < length of tfhc_b
+    if tfhc_b[tfhc_i] < 32 then
+      give yes
+    end
+    set tfhc_i to tfhc_i + 1
+  end
+  give no
+end
+
+to t_fixture_scan_string(s, start)
+  let tfss_n = length of s
+  if t_char(s, start) is not "\"" then
+    give {ok: no, next: -1, value: ""}
+  end
+  let tfss_k = start + 1
+  let tfss_parts = []
+  while tfss_k < tfss_n
+    let tfss_tail = text.slice(s, tfss_k, tfss_n - tfss_k)
+    let tfss_b = text.index_of(tfss_tail, "\\")
+    let tfss_q = text.index_of(tfss_tail, "\"")
+    if tfss_q is nothing and tfss_b is nothing then
+      give {ok: no, next: -1, value: ""}
+    end
+    let tfss_is_bs = no
+    if tfss_b is not nothing then
+      if tfss_q is nothing then
+        set tfss_is_bs to yes
+      else
+        if tfss_b < tfss_q then
+          set tfss_is_bs to yes
+        end
+      end
+    end
+    if tfss_is_bs then
+      if tfss_b > 0 then
+        let tfss_chunk = text.slice(s, tfss_k, tfss_b)
+        if t_fixture_has_control(tfss_chunk) then
+          give {ok: no, next: -1, value: ""}
+        end
+        append("tfss_parts", tfss_chunk)
+      end
+      set tfss_k to tfss_k + tfss_b
+      if tfss_k + 1 >= tfss_n then
+        give {ok: no, next: -1, value: ""}
+      end
+      let tfss_esc = t_char(s, tfss_k + 1)
+      if tfss_esc is "\"" then
+        append("tfss_parts", "\"")
+        set tfss_k to tfss_k + 2
+      else
+        if tfss_esc is "\\" then
+          append("tfss_parts", "\\")
+          set tfss_k to tfss_k + 2
+        else
+          if tfss_esc is "/" then
+            append("tfss_parts", "/")
+            set tfss_k to tfss_k + 2
+          else
+            if tfss_esc is "b" then
+              append("tfss_parts", bytes_text([8]))
+              set tfss_k to tfss_k + 2
+            else
+              if tfss_esc is "f" then
+                append("tfss_parts", bytes_text([12]))
+                set tfss_k to tfss_k + 2
+              else
+                if tfss_esc is "n" then
+                  append("tfss_parts", bytes_text([10]))
+                  set tfss_k to tfss_k + 2
+                else
+                  if tfss_esc is "r" then
+                    append("tfss_parts", bytes_text([13]))
+                    set tfss_k to tfss_k + 2
+                  else
+                    if tfss_esc is "t" then
+                      append("tfss_parts", bytes_text([9]))
+                      set tfss_k to tfss_k + 2
+                    else
+                      if tfss_esc is "u" then
+                        let tfss_cp = t_parse_hex4_at(s, tfss_k + 2)
+                        if tfss_cp < 0 then
+                          give {ok: no, next: -1, value: ""}
+                        end
+                        set tfss_k to tfss_k + 6
+                        if tfss_cp >= 55296 and tfss_cp <= 56319 then
+                          if t_char(s, tfss_k) is not "\\" or t_char(s, tfss_k + 1) is not "u" then
+                            give {ok: no, next: -1, value: ""}
+                          end
+                          let tfss_low = t_parse_hex4_at(s, tfss_k + 2)
+                          if tfss_low < 56320 or tfss_low > 57343 then
+                            give {ok: no, next: -1, value: ""}
+                          end
+                          set tfss_cp to 65536 + (tfss_cp - 55296) * 1024 + (tfss_low - 56320)
+                          set tfss_k to tfss_k + 6
+                        end
+                        if tfss_cp >= 55296 and tfss_cp <= 57343 then
+                          give {ok: no, next: -1, value: ""}
+                        end
+                        if tfss_cp > 1114111 then
+                          give {ok: no, next: -1, value: ""}
+                        end
+                        append("tfss_parts", t_fixture_utf8(tfss_cp))
+                      else
+                        give {ok: no, next: -1, value: ""}
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    else
+      let tfss_chunk2 = text.slice(s, tfss_k, tfss_q)
+      if t_fixture_has_control(tfss_chunk2) then
+        give {ok: no, next: -1, value: ""}
+      end
+      append("tfss_parts", tfss_chunk2)
+      give {ok: yes, next: tfss_k + tfss_q + 1, value: text.join(tfss_parts, "")}
+    end
+  end
+  give {ok: no, next: -1, value: ""}
+end
+
+to t_fixture_parse_number(s, start)
+  let tfpn_n = length of s
+  let tfpn_k = start
+  if t_char(s, tfpn_k) is "-" then
+    set tfpn_k to tfpn_k + 1
+  end
+  if tfpn_k >= tfpn_n then
+    give {ok: no, next: -1, value: ""}
+  end
+  let tfpn_c = t_char(s, tfpn_k)
+  if tfpn_c is "0" then
+    set tfpn_k to tfpn_k + 1
+    if t_is_digit_ch(t_char(s, tfpn_k)) then
+      give {ok: no, next: -1, value: ""}
+    end
+  else
+    if tfpn_c is "1" or tfpn_c is "2" or tfpn_c is "3" or tfpn_c is "4" or tfpn_c is "5" or tfpn_c is "6" or tfpn_c is "7" or tfpn_c is "8" or tfpn_c is "9" then
+      set tfpn_k to tfpn_k + 1
+      while t_is_digit_ch(t_char(s, tfpn_k))
+        set tfpn_k to tfpn_k + 1
+      end
+    else
+      give {ok: no, next: -1, value: ""}
+    end
+  end
+  if t_char(s, tfpn_k) is "." then
+    set tfpn_k to tfpn_k + 1
+    if not t_is_digit_ch(t_char(s, tfpn_k)) then
+      give {ok: no, next: -1, value: ""}
+    end
+    while t_is_digit_ch(t_char(s, tfpn_k))
+      set tfpn_k to tfpn_k + 1
+    end
+  end
+  if t_char(s, tfpn_k) is "e" or t_char(s, tfpn_k) is "E" then
+    set tfpn_k to tfpn_k + 1
+    if t_char(s, tfpn_k) is "+" or t_char(s, tfpn_k) is "-" then
+      set tfpn_k to tfpn_k + 1
+    end
+    if not t_is_digit_ch(t_char(s, tfpn_k)) then
+      give {ok: no, next: -1, value: ""}
+    end
+    while t_is_digit_ch(t_char(s, tfpn_k))
+      set tfpn_k to tfpn_k + 1
+    end
+  end
+  give {ok: yes, next: tfpn_k, value: text.slice(s, start, tfpn_k - start)}
+end
+
+to t_fixture_scan_value(s, start)
+  // Iterative JSON value scanner (no host recursion): validates syntax and
+  // returns the kind + scalar value of the single value starting at start.
+  let tfsv_n = length of s
+  let tfsv_i = t_fixture_skip_ws(s, start)
+  let tfsv_state = "value"
+  let tfsv_stack = nothing
+  let tfsv_depth = 0
+  let tfsv_kind = ""
+  let tfsv_value = ""
+  let tfsv_done = no
+  while not tfsv_done
+    if tfsv_state is "value" then
+      set tfsv_i to t_fixture_skip_ws(s, tfsv_i)
+      if tfsv_i >= tfsv_n then
+        give {ok: no, next: -1, kind: "", value: ""}
+      end
+      let tfsv_c = t_char(s, tfsv_i)
+      if tfsv_c is "{" then
+        set tfsv_depth to tfsv_depth + 1
+        if tfsv_depth > 256 then
+          give {ok: no, next: -1, kind: "", value: ""}
+        end
+        set tfsv_stack to {kind: "object", prev: tfsv_stack}
+        set tfsv_i to tfsv_i + 1
+        set tfsv_state to "key_or_end"
+      else
+        if tfsv_c is "[" then
+          set tfsv_depth to tfsv_depth + 1
+          if tfsv_depth > 256 then
+            give {ok: no, next: -1, kind: "", value: ""}
+          end
+          set tfsv_stack to {kind: "array", prev: tfsv_stack}
+          set tfsv_i to tfsv_i + 1
+          set tfsv_state to "val_or_end"
+        else
+          if tfsv_c is "\"" then
+            let tfsv_sr = t_fixture_scan_string(s, tfsv_i)
+            if not tfsv_sr.ok then
+              give {ok: no, next: -1, kind: "", value: ""}
+            end
+            set tfsv_kind to "string"
+            set tfsv_value to tfsv_sr.value
+            set tfsv_i to tfsv_sr.next
+            set tfsv_state to "after_value"
+          else
+            if tfsv_c is "-" or t_is_digit_ch(tfsv_c) then
+              let tfsv_nr = t_fixture_parse_number(s, tfsv_i)
+              if not tfsv_nr.ok then
+                give {ok: no, next: -1, kind: "", value: ""}
+              end
+              set tfsv_kind to "number"
+              set tfsv_value to tfsv_nr.value
+              set tfsv_i to tfsv_nr.next
+              set tfsv_state to "after_value"
+            else
+              if tfsv_c is "t" then
+                if t_char(s, tfsv_i + 1) is not "r" or t_char(s, tfsv_i + 2) is not "u" or t_char(s, tfsv_i + 3) is not "e" then
+                  give {ok: no, next: -1, kind: "", value: ""}
+                end
+                set tfsv_kind to "bool"
+                set tfsv_value to "true"
+                set tfsv_i to tfsv_i + 4
+                set tfsv_state to "after_value"
+              else
+                if tfsv_c is "f" then
+                  if t_char(s, tfsv_i + 1) is not "a" or t_char(s, tfsv_i + 2) is not "l" or t_char(s, tfsv_i + 3) is not "s" or t_char(s, tfsv_i + 4) is not "e" then
+                    give {ok: no, next: -1, kind: "", value: ""}
+                  end
+                  set tfsv_kind to "bool"
+                  set tfsv_value to "false"
+                  set tfsv_i to tfsv_i + 5
+                  set tfsv_state to "after_value"
+                else
+                  if tfsv_c is "n" then
+                    if t_char(s, tfsv_i + 1) is not "u" or t_char(s, tfsv_i + 2) is not "l" or t_char(s, tfsv_i + 3) is not "l" then
+                      give {ok: no, next: -1, kind: "", value: ""}
+                    end
+                    set tfsv_kind to "null"
+                    set tfsv_value to "null"
+                    set tfsv_i to tfsv_i + 4
+                    set tfsv_state to "after_value"
+                  else
+                    give {ok: no, next: -1, kind: "", value: ""}
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    else
+      if tfsv_state is "after_value" then
+        if tfsv_stack is nothing then
+          set tfsv_done to yes
+        else
+          set tfsv_i to t_fixture_skip_ws(s, tfsv_i)
+          let tfsv_top = tfsv_stack
+          let tfsv_c2 = t_char(s, tfsv_i)
+          if tfsv_top.kind is "array" then
+            if tfsv_c2 is "," then
+              set tfsv_i to tfsv_i + 1
+              set tfsv_state to "value"
+            else
+              if tfsv_c2 is "]" then
+                set tfsv_i to tfsv_i + 1
+                set tfsv_stack to tfsv_top.prev
+                set tfsv_depth to tfsv_depth - 1
+                set tfsv_kind to "array"
+                set tfsv_value to ""
+                set tfsv_state to "after_value"
+              else
+                give {ok: no, next: -1, kind: "", value: ""}
+              end
+            end
+          else
+            if tfsv_c2 is "," then
+              set tfsv_i to tfsv_i + 1
+              set tfsv_state to "object_key"
+            else
+              if tfsv_c2 is "}" then
+                set tfsv_i to tfsv_i + 1
+                set tfsv_stack to tfsv_top.prev
+                set tfsv_depth to tfsv_depth - 1
+                set tfsv_kind to "object"
+                set tfsv_value to ""
+                set tfsv_state to "after_value"
+              else
+                give {ok: no, next: -1, kind: "", value: ""}
+              end
+            end
+          end
+        end
+      else
+        if tfsv_state is "key_or_end" then
+          set tfsv_i to t_fixture_skip_ws(s, tfsv_i)
+          if t_char(s, tfsv_i) is "}" then
+            let tfsv_top2 = tfsv_stack
+            set tfsv_i to tfsv_i + 1
+            set tfsv_stack to tfsv_top2.prev
+            set tfsv_depth to tfsv_depth - 1
+            set tfsv_kind to "object"
+            set tfsv_value to ""
+            set tfsv_state to "after_value"
+          else
+            set tfsv_state to "object_key"
+          end
+        else
+          if tfsv_state is "val_or_end" then
+            set tfsv_i to t_fixture_skip_ws(s, tfsv_i)
+            if t_char(s, tfsv_i) is "]" then
+              let tfsv_top3 = tfsv_stack
+              set tfsv_i to tfsv_i + 1
+              set tfsv_stack to tfsv_top3.prev
+              set tfsv_depth to tfsv_depth - 1
+              set tfsv_kind to "array"
+              set tfsv_value to ""
+              set tfsv_state to "after_value"
+            else
+              set tfsv_state to "value"
+            end
+          else
+            if tfsv_state is "object_key" then
+              set tfsv_i to t_fixture_skip_ws(s, tfsv_i)
+              if t_char(s, tfsv_i) is not "\"" then
+                give {ok: no, next: -1, kind: "", value: ""}
+              end
+              let tfsv_kr = t_fixture_scan_string(s, tfsv_i)
+              if not tfsv_kr.ok then
+                give {ok: no, next: -1, kind: "", value: ""}
+              end
+              set tfsv_i to tfsv_kr.next
+              set tfsv_state to "object_colon"
+            else
+              if tfsv_state is "object_colon" then
+                set tfsv_i to t_fixture_skip_ws(s, tfsv_i)
+                if t_char(s, tfsv_i) is not ":" then
+                  give {ok: no, next: -1, kind: "", value: ""}
+                end
+                set tfsv_i to tfsv_i + 1
+                set tfsv_state to "value"
+              else
+                give {ok: no, next: -1, kind: "", value: ""}
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  give {ok: yes, next: tfsv_i, kind: tfsv_kind, value: tfsv_value}
+end
+
+to t_fixture_parse_error_obj(s, start)
+  // Parse the direct fields of a top-level "error" object, capturing only a
+  // direct "code" scalar. Nested values are syntax-validated by the iterative
+  // scanner and cannot spoof the code.
+  let tfpe_i = t_fixture_skip_ws(s, start)
+  if t_char(s, tfpe_i) is not "{" then
+    give {ok: no, next: -1, kind: "", value: "", has_code: no}
+  end
+  set tfpe_i to tfpe_i + 1
+  let tfpe_i2 = t_fixture_skip_ws(s, tfpe_i)
+  let tfpe_code_kind = ""
+  let tfpe_code_value = ""
+  let tfpe_has_code = no
+  let tfpe_seen = []
+  if t_char(s, tfpe_i2) is "}" then
+    give {ok: yes, next: tfpe_i2 + 1, kind: "", value: "", has_code: no}
+  end
+  let tfpe_loop = yes
+  while tfpe_loop
+    set tfpe_i to t_fixture_skip_ws(s, tfpe_i)
+    if t_char(s, tfpe_i) is not "\"" then
+      give {ok: no, next: -1, kind: "", value: "", has_code: no}
+    end
+    let tfpe_key = t_fixture_scan_string(s, tfpe_i)
+    if not tfpe_key.ok then
+      give {ok: no, next: -1, kind: "", value: "", has_code: no}
+    end
+    let tfpe_ki = 0
+    while tfpe_ki < length of tfpe_seen
+      if tfpe_seen[tfpe_ki] is tfpe_key.value then
+        give {ok: no, next: -1, kind: "", value: "", has_code: no}
+      end
+      set tfpe_ki to tfpe_ki + 1
+    end
+    append("tfpe_seen", tfpe_key.value)
+    set tfpe_i to t_fixture_skip_ws(s, tfpe_key.next)
+    if t_char(s, tfpe_i) is not ":" then
+      give {ok: no, next: -1, kind: "", value: "", has_code: no}
+    end
+    set tfpe_i to tfpe_i + 1
+    let tfpe_val = t_fixture_scan_value(s, tfpe_i)
+    if not tfpe_val.ok then
+      give {ok: no, next: -1, kind: "", value: "", has_code: no}
+    end
+    if tfpe_key.value is "code" then
+      if tfpe_has_code then
+        give {ok: no, next: -1, kind: "", value: "", has_code: no}
+      end
+      set tfpe_has_code to yes
+      set tfpe_code_kind to tfpe_val.kind
+      set tfpe_code_value to tfpe_val.value
+    end
+    set tfpe_i to t_fixture_skip_ws(s, tfpe_val.next)
+    let tfpe_c = t_char(s, tfpe_i)
+    if tfpe_c is "," then
+      set tfpe_i to tfpe_i + 1
+    else
+      if tfpe_c is "}" then
+        set tfpe_i to tfpe_i + 1
+        set tfpe_loop to no
+      else
+        give {ok: no, next: -1, kind: "", value: "", has_code: no}
+      end
+    end
+  end
+  give {ok: yes, next: tfpe_i, kind: tfpe_code_kind, value: tfpe_code_value, has_code: tfpe_has_code}
+end
+
+to t_fixture_runtime_parse(resp)
+  // Runtime-value view of a JSON response for structural assertions (distinct
+  // from the independent strict fixture oracle below used for error codes).
+  if not is_text(resp) then
+    give nothing
+  end
+  let out = nothing
+  try
+    set out to json.parse(resp)
+  catch
+    set out to nothing
+  end
+  give out
+end
+to t_fixture_parse_response(resp)
+  if not is_text(resp) then
+    give {ok: no, fs: []}
+  end
+  let tfpr_i = t_fixture_skip_ws(resp, 0)
+  if t_char(resp, tfpr_i) is not "{" then
+    give {ok: no, fs: []}
+  end
+  set tfpr_i to tfpr_i + 1
+  set tfpr_i to t_fixture_skip_ws(resp, tfpr_i)
+  let tfpr_fields = []
+  let tfpr_seen = []
+  if t_char(resp, tfpr_i) is "}" then
+    set tfpr_i to tfpr_i + 1
+    let tfpr_end0 = t_fixture_skip_ws(resp, tfpr_i)
+    if tfpr_end0 is not length of resp then
+      give {ok: no, fs: []}
+    end
+    give {ok: yes, fs: tfpr_fields}
+  end
+  let tfpr_loop = yes
+  while tfpr_loop
+    set tfpr_i to t_fixture_skip_ws(resp, tfpr_i)
+    if t_char(resp, tfpr_i) is not "\"" then
+      give {ok: no, fs: []}
+    end
+    let tfpr_key = t_fixture_scan_string(resp, tfpr_i)
+    if not tfpr_key.ok then
+      give {ok: no, fs: []}
+    end
+    let tfpr_ki = 0
+    while tfpr_ki < length of tfpr_seen
+      if tfpr_seen[tfpr_ki] is tfpr_key.value then
+        give {ok: no, fs: []}
+      end
+      set tfpr_ki to tfpr_ki + 1
+    end
+    append("tfpr_seen", tfpr_key.value)
+    set tfpr_i to t_fixture_skip_ws(resp, tfpr_key.next)
+    if t_char(resp, tfpr_i) is not ":" then
+      give {ok: no, fs: []}
+    end
+    set tfpr_i to t_fixture_skip_ws(resp, tfpr_i + 1)
+    let tfpr_kind = ""
+    let tfpr_value = ""
+    let tfpr_fs = []
+    if tfpr_key.value is "error" and t_char(resp, tfpr_i) is "{" then
+      let tfpr_eo = t_fixture_parse_error_obj(resp, tfpr_i)
+      if not tfpr_eo.ok then
+        give {ok: no, fs: []}
+      end
+      set tfpr_i to tfpr_eo.next
+      set tfpr_kind to "object"
+      if tfpr_eo.has_code then
+        append("tfpr_fs", {k: "code", kind: tfpr_eo.kind, value: tfpr_eo.value, fs: []})
+      end
+    else
+      let tfpr_v = t_fixture_scan_value(resp, tfpr_i)
+      if not tfpr_v.ok then
+        give {ok: no, fs: []}
+      end
+      set tfpr_i to tfpr_v.next
+      set tfpr_kind to tfpr_v.kind
+      set tfpr_value to tfpr_v.value
+    end
+    append("tfpr_fields", {k: tfpr_key.value, kind: tfpr_kind, value: tfpr_value, fs: tfpr_fs})
+    set tfpr_i to t_fixture_skip_ws(resp, tfpr_i)
+    let tfpr_c = t_char(resp, tfpr_i)
+    if tfpr_c is "," then
+      set tfpr_i to tfpr_i + 1
+    else
+      if tfpr_c is "}" then
+        set tfpr_i to tfpr_i + 1
+        set tfpr_loop to no
+      else
+        give {ok: no, fs: []}
+      end
+    end
+  end
+  let tfpr_end = t_fixture_skip_ws(resp, tfpr_i)
+  if tfpr_end is not length of resp then
+    give {ok: no, fs: []}
+  end
+  give {ok: yes, fs: tfpr_fields}
+end
+
+to t_fixture_array_items(resp)
+  if not is_text(resp) then
+    give {ok: no, items: []}
+  end
+  let tfai_i = t_fixture_skip_ws(resp, 0)
+  if t_char(resp, tfai_i) is not "[" then
+    give {ok: no, items: []}
+  end
+  set tfai_i to tfai_i + 1
+  let tfai_items = []
+  set tfai_i to t_fixture_skip_ws(resp, tfai_i)
+  if t_char(resp, tfai_i) is "]" then
+    set tfai_i to tfai_i + 1
+    if t_fixture_skip_ws(resp, tfai_i) is not length of resp then
+      give {ok: no, items: []}
+    end
+    give {ok: yes, items: tfai_items}
+  end
+  let tfai_loop = yes
+  while tfai_loop
+    set tfai_i to t_fixture_skip_ws(resp, tfai_i)
+    let tfai_start = tfai_i
+    let tfai_v = t_fixture_scan_value(resp, tfai_i)
+    if not tfai_v.ok then
+      give {ok: no, items: []}
+    end
+    append("tfai_items", text.slice(resp, tfai_start, tfai_v.next - tfai_start))
+    set tfai_i to t_fixture_skip_ws(resp, tfai_v.next)
+    let tfai_c = t_char(resp, tfai_i)
+    if tfai_c is "," then
+      set tfai_i to tfai_i + 1
+    else
+      if tfai_c is "]" then
+        set tfai_i to tfai_i + 1
+        set tfai_loop to no
+      else
+        give {ok: no, items: []}
+      end
+    end
+  end
+  if t_fixture_skip_ws(resp, tfai_i) is not length of resp then
+    give {ok: no, items: []}
+  end
+  give {ok: yes, items: tfai_items}
+end
+to t_fixture_field(fs, key)
+  let tff_i = 0
+  while tff_i < length of fs
+    if fs[tff_i].k is key then
+      give fs[tff_i]
+    end
+    set tff_i to tff_i + 1
+  end
+  give nothing
+end
+
+to t_fixture_signed_int(s)
+  let tfsi_n = length of s
+  if tfsi_n is 0 then
+    give nothing
+  end
+  let tfsi_k = 0
+  let tfsi_sign = 1
+  if t_char(s, 0) is "-" then
+    set tfsi_sign to -1
+    set tfsi_k to 1
+  end
+  if tfsi_k >= tfsi_n then
+    give nothing
+  end
+  let tfsi_val = 0
+  let tfsi_i = tfsi_k
+  while tfsi_i < tfsi_n
+    let tfsi_d = t_hex_digit(t_char(s, tfsi_i))
+    if tfsi_d < 0 or tfsi_d > 9 then
+      give nothing
+    end
+    set tfsi_val to tfsi_val * 10 + tfsi_d
+    set tfsi_i to tfsi_i + 1
+  end
+  give tfsi_sign * tfsi_val
+end
+
+to t_keys_contains(ks, key)
+  let tkc_i = 0
+  while tkc_i < length of ks
+    if ks[tkc_i] is key then
+      give yes
+    end
+    set tkc_i to tkc_i + 1
+  end
+  give no
+end
+
+// Strict fixture oracle backed by the independent scanner above (NOT
+// production Lsp.json_parse and NOT host json.parse).  It rejects duplicate
+// top-level/error-object keys and inspects only direct fields, so nested
+// result.id / result.error.code values cannot spoof responses.
+to t_error_code(resp)
+  if resp is nothing then
+    give -999
+  end
+  if not is_text(resp) then
+    give -998
+  end
+  let tec_parsed = t_fixture_parse_response(resp)
+  if not tec_parsed.ok then
+    give -995
+  end
+  let tec_err = t_fixture_field(tec_parsed.fs, "error")
+  if tec_err is nothing then
+    give -997
+  end
+  if tec_err.kind is not "object" then
+    give -996
+  end
+  let tec_code = t_fixture_field(tec_err.fs, "code")
+  if tec_code is nothing then
+    give -996
+  end
+  if tec_code.kind is not "number" then
+    give -996
+  end
+  let tec_num = t_fixture_signed_int(tec_code.value)
+  if tec_num is nothing then
+    give -996
+  end
+  give tec_num
+end
+
+to t_response_id(resp)
+  if resp is nothing then
+    give "no-response"
+  end
+  if not is_text(resp) then
+    give "bad-json"
+  end
+  let tri_parsed = t_fixture_parse_response(resp)
+  if not tri_parsed.ok then
+    give "bad-json"
+  end
+  let tri_id = t_fixture_field(tri_parsed.fs, "id")
+  if tri_id is nothing then
+    give "missing-id"
+  end
+  if tri_id.kind is "null" then
+    give "null-id"
+  end
+  if tri_id.kind is "string" then
+    give tri_id.value
+  end
+  if tri_id.kind is "number" then
+    give tri_id.value
+  end
+  give "other-id"
+end
+
+// Independent wire fixture encoders/decoders for framing assertions.  These
+// do not call production encode_frame/decode_frame.
+to t_fixture_frame(payload)
+  let tff_payload_bytes = length of bytes.from_text(payload)
+  give "Content-Length: " + to_text(tff_payload_bytes) + "\r\n\r\n" + payload
+end
+
+to t_fixture_decode_frames(raw)
+  let tfdf_n = length of raw
+  let tfdf_pos = 0
+  let tfdf_frames = []
+  while tfdf_pos < tfdf_n
+    let tfdf_rest = text.slice(raw, tfdf_pos, tfdf_n - tfdf_pos)
+    let tfdf_sep = text.index_of(tfdf_rest, "\r\n\r\n")
+    if tfdf_sep is nothing then
+      give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+    end
+    let tfdf_hdr = text.slice(tfdf_rest, 0, tfdf_sep)
+    let tfdf_prefix = "Content-Length: "
+    if not text.starts_with(tfdf_hdr, tfdf_prefix) then
+      give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+    end
+    let tfdf_len_s = text.slice(tfdf_hdr, length of tfdf_prefix, (length of tfdf_hdr) - (length of tfdf_prefix))
+    if length of tfdf_len_s is 0 then
+      give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+    end
+    if length of tfdf_len_s > 1 and t_char(tfdf_len_s, 0) is "0" then
+      give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+    end
+    let tfdf_plen = 0
+    let tfdf_di = 0
+    while tfdf_di < length of tfdf_len_s
+      let tfdf_d = t_hex_digit(t_char(tfdf_len_s, tfdf_di))
+      if tfdf_d < 0 or tfdf_d > 9 then
+        give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+      end
+      set tfdf_plen to tfdf_plen * 10 + tfdf_d
+      set tfdf_di to tfdf_di + 1
+    end
+    let tfdf_start = tfdf_pos + tfdf_sep + 4
+    let tfdf_bi = 0
+    let tfdf_cur = tfdf_start
+    while tfdf_bi < tfdf_plen and tfdf_cur < tfdf_n
+      let tfdf_ch = text.slice(raw, tfdf_cur, 1)
+      let tfdf_bl = length of bytes.from_text(tfdf_ch)
+      if tfdf_bi + tfdf_bl > tfdf_plen then
+        give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+      end
+      set tfdf_bi to tfdf_bi + tfdf_bl
+      set tfdf_cur to tfdf_cur + 1
+    end
+    if tfdf_bi is not tfdf_plen then
+      give {ok: no, frames: tfdf_frames, consumed: length of bytes.from_text(text.slice(raw, 0, tfdf_pos))}
+    end
+    append("tfdf_frames", text.slice(raw, tfdf_start, tfdf_cur - tfdf_start))
+    set tfdf_pos to tfdf_cur
+  end
+  give {ok: yes, frames: tfdf_frames, consumed: length of bytes.from_text(raw)}
+end
+
+to t_decoded_frames(raw)
+  let tdf_r = Lsp.decode_frames(raw)
+  if tdf_r is nothing then
+    give nothing
+  end
+  give tdf_r.frames
+end
+
+to t_decoded_frames_bounded(raw, cap)
+  let tdfb_r = Lsp.rb_decode_frames_bounded(raw, cap)
+  if tdfb_r is nothing then
+    give nothing
+  end
+  give tdfb_r.frames
+end
+
+to t_parse_ok(s)
+  if Lsp.json_parse(s) is nothing then
+    give no
+  end
+  give yes
+end
+
+to t_parse_string(s)
+  let tps_v = Lsp.json_parse(s)
+  if tps_v is nothing then
+    give nothing
+  end
+  if tps_v.kind is not "string" then
+    give nothing
+  end
+  give tps_v.s
+end
+
+to t_repeat(ch, n)
+  let tr_out = ""
+  let tr_block = ch
+  let tr_remain = n
+  while tr_remain > 0
+    if tr_remain % 2 is 1 then
+      set tr_out to tr_out + tr_block
+    end
+    set tr_remain to floor(tr_remain / 2)
+    if tr_remain > 0 then
+      set tr_block to tr_block + tr_block
+    end
+  end
+  give tr_out
+end
+
+to t_nest(n)
+  let tn_open = t_repeat("[", n)
+  let tn_close = t_repeat("]", n)
+  give tn_open + tn_close
+end
+
+to t_big_json()
+  let tbj_body = "a"
+  while length of tbj_body < 1048580
+    set tbj_body to tbj_body + tbj_body
+  end
+  give "\"" + tbj_body + "\""
+end
+
+to t_large_batch(count)
+  let tlb_out = "["
+  let tlb_i = 0
+  while tlb_i < count
+    if tlb_i > 0 then
+      set tlb_out to tlb_out + ","
+    end
+    set tlb_out to tlb_out + "{}"
+    set tlb_i to tlb_i + 1
+  end
+  give tlb_out + "]"
+end
+
+to t_notif_batch(count)
+  let tnb_out = "["
+  let tnb_i = 0
+  while tnb_i < count
+    if tnb_i > 0 then
+      set tnb_out to tnb_out + ","
+    end
+    set tnb_out to tnb_out + "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}"
+    set tnb_i to tnb_i + 1
+  end
+  give tnb_out + "]"
+end
+
+to t_as_request(msg, id)
+  let tar_prefix = "{\"jsonrpc\":\"2.0\","
+  let tar_rest = text.slice(msg, length of tar_prefix, (length of msg) - (length of tar_prefix))
+  give tar_prefix + "\"id\":" + to_text(id) + "," + tar_rest
+end
+
+to t_hex2_fixture(n)
+  let thf_hex = "0123456789abcdef"
+  if n < 0 or n > 255 then
+    give "00"
+  end
+  give text.slice(thf_hex, math.floor(n / 16), 1) + text.slice(thf_hex, n % 16, 1)
+end
+
+to t_json_fixture_escape(s)
+  // Independent JSON string encoder for fixture requests.  Escapes quotes,
+  // backslashes, control characters, and preserves valid UTF-8 text verbatim.
+  if not is_text(s) then
+    give "\"\""
+  end
+  let tjfe_special = yes
+  try
+    set tjfe_special to regex.is_match(s, "[\"\\\\\\x00-\\x1f]")
+  catch
+    set tjfe_special to yes
+  end
+  if not tjfe_special then
+    give "\"" + s + "\""
+  end
+  let tjfe_out = []
+  append("tjfe_out", "\"")
+  let tjfe_i = 0
+  let tjfe_n = length of s
+  while tjfe_i < tjfe_n
+    let tjfe_ch = text.slice(s, tjfe_i, 1)
+    if tjfe_ch is "\"" then
+      append("tjfe_out", "\\\"")
+    else
+      if tjfe_ch is "\\" then
+        append("tjfe_out", "\\\\")
+      else
+        if tjfe_ch is bytes_text([8]) then
+          append("tjfe_out", "\\b")
+        else
+          if tjfe_ch is bytes_text([12]) then
+            append("tjfe_out", "\\f")
+          else
+            if tjfe_ch is bytes_text([10]) then
+              append("tjfe_out", "\\n")
+            else
+              if tjfe_ch is bytes_text([13]) then
+                append("tjfe_out", "\\r")
+              else
+                if tjfe_ch is bytes_text([9]) then
+                  append("tjfe_out", "\\t")
+                else
+                  let tjfe_b = bytes.from_text(tjfe_ch)
+                  if length of tjfe_b is 1 and tjfe_b[0] < 32 then
+                    append("tjfe_out", "\\u00" + t_hex2_fixture(tjfe_b[0]))
+                  else
+                    append("tjfe_out", tjfe_ch)
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    set tjfe_i to tjfe_i + 1
+  end
+  append("tjfe_out", "\"")
+  give text.join(tjfe_out, "")
+end
+
+to t_open_msg(uri, lang, ver, text_body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":" + t_json_fixture_escape(uri) + ",\"languageId\":" + t_json_fixture_escape(lang) + ",\"version\":" + to_text(ver) + ",\"text\":" + t_json_fixture_escape(text_body) + "}}}"
+end
+
+to t_change_msg(uri, ver, text_body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":" + t_json_fixture_escape(uri) + ",\"version\":" + to_text(ver) + "},\"contentChanges\":[{\"text\":" + t_json_fixture_escape(text_body) + "}]}}"
+end
+
+to t_change_range_msg(uri, ver, start_line, start_char, end_line, end_char, text_body)
+  give "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":" + t_json_fixture_escape(uri) + ",\"version\":" + to_text(ver) + "},\"contentChanges\":[{\"range\":{\"start\":{\"line\":" + to_text(start_line) + ",\"character\":" + to_text(start_char) + "},\"end\":{\"line\":" + to_text(end_line) + ",\"character\":" + to_text(end_char) + "}},\"text\":" + t_json_fixture_escape(text_body) + "}]}}"
+end
+
+to t_initialized_state()
+  let tis_state = Lsp.new_state()
+  let tis_res = Lsp.handle_json(tis_state, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+  give tis_res.state
+end
+
+to t_doc_text(state, uri)
+  let tdt_doc = Lsp.lookup_document(state, uri)
+  if tdt_doc is nothing then
+    give nothing
+  end
+  give tdt_doc.text
+end
+
+to t_doc_version(state, uri)
+  let tdv_doc = Lsp.lookup_document(state, uri)
+  if tdv_doc is nothing then
+    give -1
+  end
+  give tdv_doc.version
+end
+
+to t_r18_shadow_number_probe()
+  // A caller binding named to_number must not hijack any module numeric path.
+  set to_number to to (x) give back -987654 end
+  let tsnp_parsed = Lsp.json_parse("90071992547409910e-1")
+  let tsnp_wrapped = Lsp.rb_wrap_to_number("12.5")
+  let tsnp_encoded = Lsp.json_encode(Lsp.json_parse("42"))
+  let tsnp_state = t_initialized_state()
+  let tsnp_open = Lsp.handle_json(tsnp_state, t_open_msg("file:///r18shadow.rbl", "redblue", 1, "x"))
+  give {
+    parsed: tsnp_parsed,
+    wrapped: tsnp_wrapped,
+    encoded: tsnp_encoded,
+    initialized: tsnp_state.initialized,
+    opened_text: t_doc_text(tsnp_open.state, "file:///r18shadow.rbl")
+  }
+end
+
+to t_r21_shadow_probe()
+  // Hostile caller bindings for every production namespace and builtin must
+  // not alter module internals (lexically resolved namespace calls).
+  set text to 5
+  set bytes to 5
+  set list to 5
+  set math to 5
+  set hex to 5
+  set regex to 5
+  set length to 5
+  set append to 5
+  // json/hash are also shadowed with hostile records that emit constant,
+  // attacker-chosen cache keys; the boundary cache must ignore them.
+  set json to {
+    parse: to (x) give back {kind: "bogus"} end,
+    stringify: to (x) give back "{\"poison\":true}" end
+  }
+  set hash to {
+    sha256: to (x) give back "0000000000000000000000000000000000000000000000000000000000000000" end
+  }
+  let trsp_parsed = Lsp.json_parse("{\"a\":[1,2,\"x\"],\"b\":{\"c\":true}}")
+  let trsp_encoded = Lsp.json_encode(trsp_parsed)
+  let trsp_frame = Lsp.encode_frame("{}")
+  let trsp_decoded = Lsp.decode_frame(trsp_frame)
+  let trsp_utf8 = Lsp.rb_utf8_valid_bytes([195, 169])
+  let trsp_contains = Lsp.rb_wrap_contains([1, 2], 2)
+  let trsp_list = Lsp.rb_wrap_is_list([1])
+  let trsp_record = Lsp.rb_wrap_is_record({a: 1})
+  let trsp_cache_uri = "file:///r21shadowcache.rbl"
+  let trsp_cache_ub = Lsp.rb_text_utf8_byte_len(trsp_cache_uri)
+  let trsp_cache_open = Lsp.handle_json(t_initialized_state(), t_open_msg(trsp_cache_uri, "redblue", 1, "x"))
+  let trsp_cache_ok = Lsp.rb_state_boundary_info(trsp_cache_open.state)
+  let trsp_cache_forged = Lsp.rb_state_boundary_info({initialized: yes, shutdown: no, exited: no, documents: [
+    {uri: trsp_cache_uri, language_id: "bad lang", version: 1, text: "x"}
+  ], total_bytes: 1, total_uri_bytes: trsp_cache_ub, boundary_validated: yes, validation_generation: 1})
+  give {
+    kind: trsp_parsed.kind,
+    encoded: trsp_encoded,
+    decoded: trsp_decoded,
+    utf8: trsp_utf8,
+    contains: trsp_contains,
+    is_list: trsp_list,
+    is_record: trsp_record,
+    cache_ok: trsp_cache_ok.ok,
+    cache_text: trsp_cache_ok.text_bytes,
+    cache_forged: trsp_cache_forged.ok
+  }
+end
+
+
+let st0 = Lsp.new_state()
+let init_res = Lsp.handle_json(st0, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+print(init_res.response)
+print(to_text(t_fixture_parse_response(init_res.response).ok))
+

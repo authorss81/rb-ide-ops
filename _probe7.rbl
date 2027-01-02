@@ -1,0 +1,7 @@
+import rb_lsp as Lsp
+let d = [{uri: "file:///a.rbl", language_id: "redblue", version: 1, text: "x"}]
+let s = {initialized: yes, shutdown: no, exited: no, documents: d, total_bytes: 1, total_uri_bytes: 13, boundary_validated: yes, validation_generation: 1}
+say Lsp.rb_state_boundary_info(s)
+say Lsp.rb_state_cache_size_v1()
+say Lsp.rb_state_cache_has_v1(d, 1, 13)
+say Lsp.rb_state_cache_size_v1()

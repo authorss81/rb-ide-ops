@@ -1,0 +1,36 @@
+import rb_lsp as Lsp
+let init = Lsp.handle_json(Lsp.new_state(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}").state
+let big = "q"
+let rem = 1048576
+let blk = "q"
+let acc = ""
+while rem > 0
+  if rem % 2 is 1 then
+    set acc to acc + blk
+  end
+  set rem to floor(rem / 2)
+  if rem > 0 then
+    set blk to blk + blk
+  end
+end
+set big to acc
+let msg = {kind: "object", b: no, n: 0, s: "", xs: [], fs: [
+  {k: "jsonrpc", v: Lsp.rb_jstr("2.0")},
+  {k: "method", v: Lsp.rb_jstr("textDocument/didOpen")},
+  {k: "params", v: Lsp.rb_jobj([{k: "textDocument", v: Lsp.rb_jobj([
+    {k: "uri", v: Lsp.rb_jstr("file:///r32big.rbl")},
+    {k: "languageId", v: Lsp.rb_jstr("redblue")},
+    {k: "version", v: Lsp.rb_jnum(1)},
+    {k: "text", v: Lsp.rb_jstr(big)}
+  ])}])}
+]}
+let opened = Lsp.handle_message(init, msg)
+let unk = {kind: "object", b: no, n: 0, s: "", xs: [], fs: [{k: "jsonrpc", v: Lsp.rb_jstr("2.0")}, {k: "method", v: Lsp.rb_jstr("$/unknownTiny")}, {k: "params", v: Lsp.rb_jobj([])}]}
+let before = Lsp.rb_state_digest_calls_v1()
+let i = 0
+while i < 64
+  let one = Lsp.handle_message(opened.state, unk)
+  set i to i + 1
+end
+let after = Lsp.rb_state_digest_calls_v1()
+print "dcalls=" + to_text(after - before)

@@ -1,0 +1,3 @@
+import rb_lsp_test as Tests
+expect Tests.run_lsp_tests() to be yes
+say "lsp tests passed"

@@ -1,0 +1,2 @@
+import c as A
+say A.test_helper()

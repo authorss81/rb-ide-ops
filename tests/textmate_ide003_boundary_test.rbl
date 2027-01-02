@@ -1,0 +1,880 @@
+import textmate
+
+test "ide-003 boundary: render-budget-aware checked framing and direct framer ceiling"
+  import textmate
+  set max_len to textmate.max_input_length()
+  set max_render to textmate.max_render_length()
+  set amp to "&"
+  while length of amp < max_len
+    set amp to amp + amp
+  end
+  set amp_max to textmate.slice(amp, 0, max_len)
+  expect length of amp_max to be max_len
+
+  // The direct framer reserves 3 scalars for the `ok<TAB>` status prefix.
+  set exact_direct to textmate.frame_ok_payload(textmate.slice(amp_max, 0, max_len - 3))
+  expect starts_with(exact_direct, "ok\t") to be yes
+  expect length of exact_direct to be max_len
+  expect textmate.frame_ok_payload(textmate.slice(amp_max, 0, max_len - 2)) to be "error:output_too_large"
+
+  // Build exact max-size expected escaped payloads by doubling rather than
+  // repeatedly escaping the same maximum-length inputs in the interpreter.
+  set html_amp_expected to "&amp;"
+  set expected_n to 1
+  while expected_n < max_len
+    set html_amp_expected to html_amp_expected + html_amp_expected
+    set expected_n to expected_n * 2
+  end
+  // Checked escapes frame expanded payloads under max_render_length() + 3.
+  set html_checked to textmate.html_escape_checked(amp_max)
+  expect starts_with(html_checked, "ok\t") to be yes
+  expect textmate.html_escape_checked(amp_max) to be html_checked
+  expect length of html_checked <= max_render + 3 to be yes
+  set html_body to text.slice(html_checked, 3, (length of html_checked) - 3)
+  expect html_body to be html_amp_expected
+  expect textmate.unframe_ok_payload(html_body) to be "ok\t" + html_amp_expected
+
+  // Mixed percent framing + HTML expansion stays canonical and round-trips.
+  set mixed to "%&%&"
+  while length of mixed < max_len
+    set mixed to mixed + mixed
+  end
+  set mixed_max to textmate.slice(mixed, 0, max_len)
+  set mixed_body_expected to "%25&amp;"
+  set mixed_unframed_expected to "%&amp;"
+  set expected_n to 1
+  while expected_n < max_len / 2
+    set mixed_body_expected to mixed_body_expected + mixed_body_expected
+    set mixed_unframed_expected to mixed_unframed_expected + mixed_unframed_expected
+    set expected_n to expected_n * 2
+  end
+  set mixed_checked to textmate.html_escape_checked(mixed_max)
+  expect starts_with(mixed_checked, "ok\t") to be yes
+  set mixed_body to text.slice(mixed_checked, 3, (length of mixed_checked) - 3)
+  expect mixed_body to be mixed_body_expected
+  expect textmate.unframe_ok_payload(mixed_body) to be "ok\t" + mixed_unframed_expected
+
+  // Mixed `%`/`&` through JSON checked escaping at a bounded size (keeps the
+  // whole file within the interpreter's per-process step budget while still
+  // checking exact payload bytes and canonical round-trip).
+  set mixed_small to textmate.slice(mixed, 0, 1024)
+  set mixed_json_body_expected to "%25\\u0026"
+  set mixed_json_unframed_expected to "%\\u0026"
+  set expected_n to 1
+  while expected_n < 512
+    set mixed_json_body_expected to mixed_json_body_expected + mixed_json_body_expected
+    set mixed_json_unframed_expected to mixed_json_unframed_expected + mixed_json_unframed_expected
+    set expected_n to expected_n * 2
+  end
+  set mixed_json_checked to textmate.json_escape_checked(mixed_small)
+  expect mixed_json_checked to be "ok\t" + mixed_json_body_expected
+  expect textmate.json_escape_checked(mixed_small) to be mixed_json_checked
+  set mixed_json_body to text.slice(mixed_json_checked, 3, (length of mixed_json_checked) - 3)
+  expect textmate.unframe_ok_payload(mixed_json_body) to be "ok\t" + mixed_json_unframed_expected
+  expect textmate.unframe_ok_payload("%25\\u0026") to be "ok\t" + "%\\u0026"
+
+  // JSON checked escapes share the same render-budget framing contract and
+  // must round-trip their escaped payload exactly, not merely carry a prefix.
+  // Exercise the complete max_input_length() boundary by doubling expected bytes
+  // (never repeatedly concatenating per-call output in the interpreter).
+  set json_sample to amp_max
+  set json_amp_expected to "\\u0026"
+  set expected_n to 1
+  while expected_n < max_len
+    set json_amp_expected to json_amp_expected + json_amp_expected
+    set expected_n to expected_n * 2
+  end
+  set json_checked to textmate.json_escape_checked(json_sample)
+  expect starts_with(json_checked, "ok\t") to be yes
+  expect length of json_checked <= max_render + 3 to be yes
+  set json_body to text.slice(json_checked, 3, (length of json_checked) - 3)
+  expect json_body to be json_amp_expected
+  expect length of json_body to be max_len * 6
+  expect length of json_checked to be (max_len * 6) + 3
+  expect length of json_checked <= max_render + 3 to be yes
+  expect textmate.unframe_ok_payload(json_body) to be "ok\t" + json_amp_expected
+  expect textmate.json_escape_checked(json_sample) to be json_checked
+  expect textmate.json_escape(json_sample) to be json_checked
+  expect textmate.json_escape(json_sample) to be "ok\t" + json_amp_expected
+  // Exact max+1 input and output-budget failures return explicit codes.
+  // Distinct direct, checked, and direct-framer paths all fail closed.
+  expect textmate.json_escape_checked(amp_max + "&") to be "error:input_too_large"
+  expect textmate.json_escape(amp_max + "&") to be "error:input_too_large"
+  expect textmate.html_escape_checked(amp_max + "&") to be "error:input_too_large"
+  expect textmate.html_escape(amp_max + "&") to be "error:input_too_large"
+  expect textmate.frame_ok_payload(amp_max + "&") to be "error:input_too_large"
+  // Explicit JSON checked round-trip for an error-like payload (no sentinel collision).
+  set json_err_checked to textmate.json_escape_checked("error:not_text")
+  expect json_err_checked to be "ok\terror:not_text"
+  expect textmate.json_escape_checked("error:not_text") to be json_err_checked
+  expect textmate.unframe_ok_payload(text.slice(json_err_checked, 3, (length of json_err_checked) - 3)) to be "ok\t" + "error:not_text"
+  expect textmate.json_escape("error:not_text") to be json_err_checked
+  // JSON checked must also round-trip all documented error-sentinel payloads exactly.
+  set json_err_nul to textmate.json_escape_checked("error:embedded_nul")
+  expect json_err_nul to be "ok\terror:embedded_nul"
+  expect textmate.json_escape_checked("error:embedded_nul") to be json_err_nul
+  expect textmate.unframe_ok_payload(text.slice(json_err_nul, 3, (length of json_err_nul) - 3)) to be "ok\t" + "error:embedded_nul"
+  set json_err_scalar to textmate.json_escape_checked("error:invalid_scalar")
+  expect json_err_scalar to be "ok\terror:invalid_scalar"
+  expect textmate.json_escape_checked("error:invalid_scalar") to be json_err_scalar
+  expect textmate.unframe_ok_payload(text.slice(json_err_scalar, 3, (length of json_err_scalar) - 3)) to be "ok\t" + "error:invalid_scalar"
+  set json_err_big to textmate.json_escape_checked("error:input_too_large")
+  expect json_err_big to be "ok\terror:input_too_large"
+  expect textmate.json_escape_checked("error:input_too_large") to be json_err_big
+  expect textmate.unframe_ok_payload(text.slice(json_err_big, 3, (length of json_err_big) - 3)) to be "ok\t" + "error:input_too_large"
+  // Direct and checked JSON must frame identically for non-error-like payloads too.
+  set json_plain to textmate.json_escape_checked("a&b<c>\"'\\")
+  expect json_plain to be "ok\ta\\u0026b\\u003cc\\u003e\\\"'\\\\"
+  expect textmate.json_escape_checked("a&b<c>\"'\\") to be json_plain
+  expect textmate.json_escape("a&b<c>\"'\\") to be json_plain
+  expect textmate.unframe_ok_payload(text.slice(json_plain, 3, (length of json_plain) - 3)) to be "ok\ta\\u0026b\\u003cc\\u003e\\\"'\\\\"
+
+  // Direct API sentinel-collision regression (BLOCKER): valid payloads that are
+  // identical to documented error sentinels must be framed successes, never raw
+  // error strings; real failures remain unframed error:<reason>.
+  set sentinel_payloads to ["error:not_text", "error:embedded_nul", "error:invalid_scalar", "error:input_too_large"]
+  for each sp in sentinel_payloads
+    set dh to textmate.html_escape(sp)
+    set dj to textmate.json_escape(sp)
+    set ch to textmate.html_escape_checked(sp)
+    set cj to textmate.json_escape_checked(sp)
+    expect dh to be "ok\t" + sp
+    expect dj to be "ok\t" + sp
+    expect ch to be "ok\t" + sp
+    expect cj to be "ok\t" + sp
+    expect starts_with(dh, "error:") to be no
+    expect starts_with(dj, "error:") to be no
+    expect textmate.unframe_ok_payload(text.slice(dh, 3, (length of dh) - 3)) to be "ok\t" + sp
+    expect textmate.unframe_ok_payload(text.slice(dj, 3, (length of dj) - 3)) to be "ok\t" + sp
+    expect textmate.unframe_ok_payload(text.slice(ch, 3, (length of ch) - 3)) to be "ok\t" + sp
+    expect textmate.unframe_ok_payload(text.slice(cj, 3, (length of cj) - 3)) to be "ok\t" + sp
+  end
+  expect textmate.html_escape(nothing) to be "error:not_text"
+  expect textmate.json_escape(nothing) to be "error:not_text"
+  expect textmate.html_escape("a\u0000b") to be "error:embedded_nul"
+  expect textmate.json_escape("a\u0000b") to be "error:embedded_nul"
+
+  // Direct escape APIs are unambiguous framed results (no sentinel collision):
+  // a valid payload that begins with `error:` is returned as `ok<TAB>...`.
+  // Public escape APIs return framed results for valid payloads that look like errors.
+  set error_literal to "error:not_text"
+  expect textmate.html_escape(error_literal) to be "ok\t" + error_literal
+  expect textmate.json_escape(error_literal) to be "ok\t" + error_literal
+  expect textmate.html_escape(error_literal) to be "ok\terror:not_text"
+  expect textmate.json_escape(error_literal) to be "ok\terror:not_text"
+  // Failure sentinels stay unambiguous against attacker payloads beginning with
+  // `error:` or `ok\t`, and invalid direct inputs return only `error:<reason>`.
+  expect textmate.html_escape("error:input_too_large") to be "ok\terror:input_too_large"
+  expect textmate.json_escape("error:input_too_large") to be "ok\terror:input_too_large"
+  expect textmate.html_escape("error:embedded_nul") to be "ok\terror:embedded_nul"
+  expect textmate.json_escape("error:embedded_nul") to be "ok\terror:embedded_nul"
+  expect textmate.html_escape("ok\tx") to be "ok\tok%09x"
+  expect textmate.json_escape("ok\tx") to be "ok\tok\\tx"
+  expect textmate.html_escape(nothing) to be "error:not_text"
+  expect textmate.json_escape(nothing) to be "error:not_text"
+  expect textmate.html_escape("a\u0000b") to be "error:embedded_nul"
+  expect textmate.json_escape("a\u0000b") to be "error:embedded_nul"
+  set html_literal_checked to textmate.html_escape_checked(error_literal)
+  expect html_literal_checked to be "ok\terror:not_text"
+  expect textmate.html_escape_checked(error_literal) to be html_literal_checked
+  expect textmate.unframe_ok_payload(text.slice(html_literal_checked, 3, (length of html_literal_checked) - 3)) to be "ok\t" + error_literal
+  set json_literal_checked to textmate.json_escape_checked(error_literal)
+  expect json_literal_checked to be "ok\terror:not_text"
+  expect textmate.json_escape_checked(error_literal) to be json_literal_checked
+  expect textmate.unframe_ok_payload(text.slice(json_literal_checked, 3, (length of json_literal_checked) - 3)) to be "ok\t" + error_literal
+end
+
+test "ide-003 boundary: exhaustive reserved framing scalar round-trips"
+  import textmate
+  // Every scalar reserved by the checked-status framing contract, including
+  // percent, TAB, CR/LF, VT/FF, U+001C..U+001E, NEL, and Unicode line
+  // separators. Expected HTML/JSON payloads are exact, so dropping any
+  // percent-encoding rule or permitting raw framing scalars fails here.
+  set cases to [
+    ["%", "A%25B", "ok\tA%25B", "ok\tA%25B"],
+    ["\t", "A%09B", "ok\tA%09B", "ok\tA\\tB"],
+    ["\n", "A%0AB", "ok\tA%0AB", "ok\tA\\nB"],
+    ["\r", "A%0DB", "ok\tA%0DB", "ok\tA\\rB"],
+    ["\u000b", "A%u000bB", "ok\tA&#x000b;B", "ok\tA\\u000bB"],
+    ["\u000c", "A%u000cB", "ok\tA&#x000c;B", "ok\tA\\fB"],
+    ["\u001c", "A%u001cB", "ok\tA&#x001c;B", "ok\tA\\u001cB"],
+    ["\u001d", "A%u001dB", "ok\tA&#x001d;B", "ok\tA\\u001dB"],
+    ["\u001e", "A%u001eB", "ok\tA&#x001e;B", "ok\tA\\u001eB"],
+    ["\u0085", "A%u0085B", "ok\tA&#x0085;B", "ok\tA\\u0085B"],
+    ["\u2028", "A%u2028B", "ok\tA%u2028B", "ok\tA\\u2028B"],
+    ["\u2029", "A%u2029B", "ok\tA%u2029B", "ok\tA\\u2029B"],
+    ["\u0007", "A%u0007B", "ok\tA&#x0007;B", "ok\tA\\u0007B"],
+    ["\u0008", "A%u0008B", "ok\tA&#x0008;B", "ok\tA\\bB"],
+    ["\u001b", "A%u001bB", "ok\tA&#x001b;B", "ok\tA\\u001bB"],
+    ["\u001f", "A%u001fB", "ok\tA&#x001f;B", "ok\tA\\u001fB"],
+    ["\u007f", "A%u007fB", "ok\tA&#x007f;B", "ok\tA\\u007fB"],
+    ["\u009b", "A%u009bB", "ok\tA&#x009b;B", "ok\tA\\u009bB"],
+    ["\u061c", "A%u061cB", "ok\tA%u061cB", "ok\tA%u061cB"],
+    ["\u200e", "A%u200eB", "ok\tA%u200eB", "ok\tA%u200eB"],
+    ["\u200f", "A%u200fB", "ok\tA%u200fB", "ok\tA%u200fB"],
+    ["\u202a", "A%u202aB", "ok\tA%u202aB", "ok\tA%u202aB"],
+    ["\u202e", "A%u202eB", "ok\tA%u202eB", "ok\tA%u202eB"],
+    ["\u2066", "A%u2066B", "ok\tA%u2066B", "ok\tA%u2066B"],
+    ["\u2069", "A%u2069B", "ok\tA%u2069B", "ok\tA%u2069B"],
+    ["\u00ad", "A%u00adB", "ok\tA%u00adB", "ok\tA%u00adB"],
+    ["\u200b", "A%u200bB", "ok\tA%u200bB", "ok\tA%u200bB"],
+    ["\u200c", "A%u200cB", "ok\tA%u200cB", "ok\tA%u200cB"],
+    ["\u200d", "A%u200dB", "ok\tA%u200dB", "ok\tA%u200dB"],
+    ["\u2060", "A%u2060B", "ok\tA%u2060B", "ok\tA%u2060B"],
+    ["\ufeff", "A%ufeffB", "ok\tA%ufeffB", "ok\tA%ufeffB"],
+    ["\ufe00", "A%ufe00B", "ok\tA%ufe00B", "ok\tA%ufe00B"],
+    ["\ufe0f", "A%ufe0fB", "ok\tA%ufe0fB", "ok\tA%ufe0fB"],
+    ["\ufff9", "A%ufff9B", "ok\tA%ufff9B", "ok\tA%ufff9B"]
+  ]
+  for each case in cases
+    set inp to "A" + case[0] + "B"
+    set expected_frame to "ok\t" + case[1]
+    expect textmate.frame_ok_payload(inp) to be expected_frame
+    set body to text.slice(expected_frame, 3, (length of expected_frame) - 3)
+    expect textmate.unframe_ok_payload(body) to be "ok\t" + inp
+    // A raw (unencoded) reserved scalar in the transport body is smuggled
+    // framing and must fail closed, never round-trip.
+    expect textmate.unframe_ok_payload(inp) to be "error:invalid_framing"
+    // Both checked HTML and JSON paths must frame exact payloads and
+    // round-trip through the canonical unframer.
+    expect textmate.html_escape_checked(inp) to be case[2]
+    expect textmate.html_escape(inp) to be case[2]
+    expect textmate.html_escape_checked(inp) to be textmate.html_escape(inp)
+    expect textmate.json_escape_checked(inp) to be case[3]
+    expect textmate.json_escape(inp) to be case[3]
+    expect textmate.json_escape_checked(inp) to be textmate.json_escape(inp)
+    // Canonical percent-framed body decodes back to the exact original input;
+    // HTML/JSON escape bodies themselves are pinned by the table above.
+    expect textmate.unframe_ok_payload(case[1]) to be "ok\t" + inp
+  end
+  // All reserved scalars adjacent in one payload encode deterministically.
+  set all_reserved to "\t\n\r\u000b\u000c\u001c\u001d\u001e\u0085\u2028\u2029%"
+  set combined to "A" + all_reserved + "B"
+  set combined_checked to textmate.frame_ok_payload(combined)
+  expect combined_checked to be "ok\tA%09%0A%0D%u000b%u000c%u001c%u001d%u001e%u0085%u2028%u2029%25B"
+  set combined_body to text.slice(combined_checked, 3, (length of combined_checked) - 3)
+  expect textmate.unframe_ok_payload(combined_body) to be "ok\t" + combined
+  // Mixed percent framing plus HTML/JSON expansion stays exact in both paths.
+  set mixed_input to "A%&B"
+  expect textmate.html_escape_checked(mixed_input) to be "ok\tA%25&amp;B"
+  expect textmate.html_escape(mixed_input) to be "ok\tA%25&amp;B"
+  expect textmate.json_escape_checked(mixed_input) to be "ok\tA%25\\u0026B"
+  expect textmate.json_escape(mixed_input) to be "ok\tA%25\\u0026B"
+  // Distinct adversarial mixed framing inputs stay exact and round-trip.
+  set mixed_extra to ["&%", "%\t&", "%\u2028&", "\u001b%&"]
+  for each mx in mixed_extra
+    expect textmate.html_escape_checked(mx) to be textmate.html_escape(mx)
+    expect textmate.json_escape_checked(mx) to be textmate.json_escape(mx)
+    expect starts_with(textmate.html_escape(mx), "ok\t") to be yes
+    expect starts_with(textmate.json_escape(mx), "ok\t") to be yes
+    set mb to text.slice(textmate.html_escape(mx), 3, (length of textmate.html_escape(mx)) - 3)
+    expect starts_with(textmate.unframe_ok_payload(mb), "ok\t") to be yes
+    set mjb to text.slice(textmate.json_escape(mx), 3, (length of textmate.json_escape(mx)) - 3)
+    expect starts_with(textmate.unframe_ok_payload(mjb), "ok\t") to be yes
+  end
+  expect textmate.unframe_ok_payload("A%25&amp;B") to be "ok\t" + "A%&amp;B"
+  expect textmate.unframe_ok_payload("A%25\\u0026B") to be "ok\t" + "A%\\u0026B"
+  // Non-canonical escapes and raw line-break/control smuggling fail closed.
+  set malformed_bodies to ["%u000B", "%u001B", "%u0025", "%u202A", "%u0000", "%25%", "%20", "A\u0007B", "A\u0008B", "A\u000bB", "A\u000cB", "A\u001bB", "A\u001cB", "A\u001fB", "A\u007fB", "A\u0080B", "A\u009bB", "A\u061cB", "A\u200eB", "A\u200fB", "A\u2028B", "A\u2029B", "A\u202aB", "A\u202eB", "A\u2066B", "A\u2069B", "A\u0085B", "A\u00adB", "A\u200bB", "A\u200cB", "A\u200dB", "A\u2060B", "A\ufeffB", "A\ufe00B", "A\ufe0fB", "A\ufff9B", "A\tB", "A\nB", "A\rB"]
+  for each bad_body in malformed_bodies
+    expect textmate.unframe_ok_payload(bad_body) to be "error:invalid_framing"
+  end
+end
+
+test "ide-003 boundary: extend_list enforces max_token_count before allocating"
+  import textmate
+  set cap to textmate.max_token_count()
+  set tok to ["s", "a"]
+  set cur to [tok]
+  while length of cur < cap
+    set next_list to textmate.extend_list(cur, cur)
+    expect length of next_list <= cap to be yes
+    set cur to next_list
+  end
+  expect length of cur to be cap
+  expect textmate.extend_list(cur, []) to be cur
+  expect textmate.extend_list([], cur) to be cur
+  expect textmate.extend_list([], []) to be []
+  expect textmate.extend_list(cur, [tok]) to be "error:too_many_tokens"
+  expect textmate.extend_list([tok], cur) to be "error:too_many_tokens"
+  expect textmate.extend_list(cur, cur) to be "error:too_many_tokens"
+  expect textmate.extend_list(cur, cur) to be "error:too_many_tokens"
+  expect textmate.extend_list(nothing, cur) to be "error:not_list"
+  expect textmate.extend_list(cur, "x") to be "error:not_list"
+  expect length of cur to be cap
+  // Nested token-pair elements are deep-copied, not shallow-aliased.
+  set nested_base to [["identifier.redblue", "a"]]
+  set nested_out to textmate.extend_list(nested_base, [["keyword.control.redblue", "set"]])
+  expect nested_out to be [["identifier.redblue", "a"], ["keyword.control.redblue", "set"]]
+  set nested_row to nested_out[0]
+  append("nested_row", "extra")
+  expect nested_row to be ["identifier.redblue", "a", "extra"]
+  expect nested_out[0] to be ["identifier.redblue", "a"]
+  expect nested_base[0] to be ["identifier.redblue", "a"]
+  set nested_inner_base to [[["x", ["y"]]]]
+  set nested_inner_out to textmate.extend_list(nested_inner_base, [])
+  expect nested_inner_out to be [[["x", ["y"]]]]
+  set nested_l1 to nested_inner_out[0]
+  set nested_l2 to nested_l1[0]
+  set nested_l3 to nested_l2[1]
+  append("nested_l3", "mutated")
+  expect nested_l3 to be ["y", "mutated"]
+  expect nested_inner_out[0][0][1] to be ["y"]
+  expect nested_inner_base[0][0][1] to be ["y"]
+end
+
+test "ide-003 boundary: invalid scalars fail closed on every public Unicode predicate"
+  import textmate
+  set bad_scalars to ["\ufffd", "\ue000", "\ufdd0", "\ufffe", "\uffff", "\u0378", "\u0000"]
+  for each sc in bad_scalars
+    expect textmate.ensure_valid_text(sc) to be no
+    expect textmate.validate_text(sc) is not "ok" to be yes
+    expect textmate.char_codepoint(sc) to be -1
+    expect textmate.is_unicode_forbidden_char(sc) to be yes
+    expect textmate.is_unicode_identifier_spoof(sc) to be yes
+    expect textmate.is_unicode_spoofing_char(sc) to be yes
+    expect textmate.is_identifier_start(sc) to be no
+    expect textmate.is_identifier_part(sc) to be no
+    expect textmate.is_identifier_validated(sc) to be no
+    expect textmate.is_identifier(sc) to be no
+    expect starts_with(textmate.json_escape_char(sc), "error:") to be yes
+  end
+  set bad_codepoints to [888, 55296, 57343, 57344, 64976, 65533, 65534, 65535, 1114112]
+  for each cp in bad_codepoints
+    expect textmate.is_unicode_letter_codepoint(cp) to be no
+    expect textmate.unicode_identifier_forbidden_codepoint(cp) to be yes
+  end
+  expect textmate.is_unicode_forbidden_char("a\ufffdb") to be no
+  expect textmate.is_unicode_identifier_spoof("a\ufffdb") to be no
+  expect textmate.is_unicode_spoofing_char("a\ufffdb") to be no
+  expect textmate.is_identifier_start("a\ufffdb") to be no
+  expect textmate.is_identifier_part("a\ufffdb") to be no
+  expect textmate.is_unicode_forbidden_char("é") to be no
+  expect textmate.is_identifier_start("é") to be yes
+  // Raw malformed UTF-8 byte sequences (overlong, surrogate, out-of-range,
+  // lone continuation, truncated, invalid lead) must never enter the module as
+  // replacement text. The RBL host constructs text only from valid UTF-8, so
+  // the fail-closed module-boundary check is that bytes_text rejects each
+  // sequence before any text API can observe it; if a future runtime permits
+  // construction, the APIs below must still reject it as invalid_scalar.
+  set malformed_hexes to ["c0af", "e080af", "eda080", "f4908080", "80", "e282", "c1", "ff"]
+  set malformed_rejected to 0
+  for each mh in malformed_hexes
+    set malformed_constructed to no
+    try
+      set malformed_text to bytes_text(hex_decode(mh))
+      set malformed_constructed to yes
+    catch malformed_hex_err
+      set malformed_rejected to malformed_rejected + 1
+    end
+    if malformed_constructed then
+      expect textmate.validate_text(malformed_text) to be "error:invalid_scalar"
+      expect textmate.lex_line(malformed_text) to be "error:invalid_scalar"
+      expect textmate.char_at(malformed_text, 0) to be "error:invalid_scalar"
+      expect textmate.slice(malformed_text, 0, 1) to be "error:invalid_scalar"
+      expect textmate.first_char(malformed_text) to be "error:invalid_scalar"
+      expect textmate.has_interpolation(malformed_text) to be "error:invalid_scalar"
+      expect textmate.has_interpolation_span(malformed_text) to be "error:invalid_scalar"
+      expect textmate.find_interpolation_spans(malformed_text) to be "error:invalid_scalar"
+      expect textmate.find_interpolation_spans_validated(malformed_text) to be "error:invalid_scalar"
+      expect textmate.find_interpolations(malformed_text) to be "error:invalid_scalar"
+      expect textmate.find_interpolations_validated(malformed_text) to be "error:invalid_scalar"
+      expect textmate.lex_string(malformed_text, 0) to be [-1, []]
+    end
+  end
+  expect malformed_rejected to be length of malformed_hexes
+  // Well-formed encodings of decoder-rejected scalar markers (replacement,
+  // private-use, unassigned) fail closed with exact reasons on those same APIs.
+  set malformed_scalars to ["a\ufffdb", "a\ue000b", "a\u0378b", "a\ufdd0b", "a\ufffeb"]
+  for each bad in malformed_scalars
+    expect textmate.validate_text(bad) to be "error:invalid_scalar"
+    expect textmate.lex_line(bad) to be "error:invalid_scalar"
+    expect textmate.char_at(bad, 0) to be "error:invalid_scalar"
+    expect textmate.slice(bad, 0, 1) to be "error:invalid_scalar"
+    expect textmate.first_char(bad) to be "error:invalid_scalar"
+    expect textmate.has_interpolation(bad) to be "error:invalid_scalar"
+    expect textmate.has_interpolation_span(bad) to be "error:invalid_scalar"
+    expect textmate.find_interpolation_spans(bad) to be "error:invalid_scalar"
+    expect textmate.find_interpolation_spans_validated(bad) to be "error:invalid_scalar"
+    expect textmate.find_interpolations(bad) to be "error:invalid_scalar"
+    expect textmate.find_interpolations_validated(bad) to be "error:invalid_scalar"
+    expect textmate.lex_string(bad, 0) to be [-1, []]
+    expect textmate.lex_string_validated(bad, 0) to be [-1, []]
+  end
+end
+
+test "ide-003 boundary: combined reserved framing, interpolation collisions, truncated bodies"
+  import textmate
+  // Every reserved framing scalar adjacent in one payload, through direct and
+  // checked HTML/JSON paths with exact expected bytes and canonical round-trip.
+  set all_res to "\t\n\r\u0007\u0008\u000b\u000c\u001b\u001c\u001d\u001e\u001f\u007f\u0085\u009b\u061c\u200e\u200f\u2028\u2029\u202a\u202e\u2066\u2069%"
+  set combined to "A" + all_res + "B"
+  set html_expected to "ok\tA%09%0A%0D&#x0007;&#x0008;&#x000b;&#x000c;&#x001b;&#x001c;&#x001d;&#x001e;&#x001f;&#x007f;&#x0085;&#x009b;%u061c%u200e%u200f%u2028%u2029%u202a%u202e%u2066%u2069%25B"
+  set json_expected to "ok\tA\\t\\n\\r\\u0007\\b\\u000b\\f\\u001b\\u001c\\u001d\\u001e\\u001f\\u007f\\u0085\\u009b%u061c%u200e%u200f\\u2028\\u2029%u202a%u202e%u2066%u2069%25B"
+  expect textmate.html_escape(combined) to be html_expected
+  expect textmate.html_escape_checked(combined) to be html_expected
+  expect textmate.html_escape_checked(combined) to be textmate.html_escape(combined)
+  expect textmate.json_escape(combined) to be json_expected
+  expect textmate.json_escape_checked(combined) to be json_expected
+  expect textmate.json_escape_checked(combined) to be textmate.json_escape(combined)
+  // Distinct adversarial reserved/framing mixtures stay canonical.
+  set adv_reserved to "\u0001%\u001b&\u202e\u2066\t"
+  set adv_html to textmate.html_escape_checked(adv_reserved)
+  set adv_json to textmate.json_escape_checked(adv_reserved)
+  expect adv_html to be textmate.html_escape(adv_reserved)
+  expect adv_json to be textmate.json_escape(adv_reserved)
+  expect starts_with(textmate.unframe_ok_payload(text.slice(adv_html, 3, (length of adv_html) - 3)), "ok\t") to be yes
+  expect starts_with(textmate.unframe_ok_payload(text.slice(adv_json, 3, (length of adv_json) - 3)), "ok\t") to be yes
+  set html_body to text.slice(html_expected, 3, (length of html_expected) - 3)
+  set json_body to text.slice(json_expected, 3, (length of json_expected) - 3)
+  expect textmate.unframe_ok_payload(html_body) to be "ok\tA\t\n\r&#x0007;&#x0008;&#x000b;&#x000c;&#x001b;&#x001c;&#x001d;&#x001e;&#x001f;&#x007f;&#x0085;&#x009b;\u061c\u200e\u200f\u2028\u2029\u202a\u202e\u2066\u2069%B"
+  expect textmate.unframe_ok_payload(json_body) to be "ok\tA\\t\\n\\r\\u0007\\b\\u000b\\f\\u001b\\u001c\\u001d\\u001e\\u001f\\u007f\\u0085\\u009b\u061c\u200e\u200f\\u2028\\u2029\u202a\u202e\u2066\u2069%B"
+  // No raw reserved framing scalar may ever appear in a transport body.
+  for each body in [html_body, json_body]
+    expect starts_with(body, "error:") to be no
+    expect contains(body, "\t") to be no
+    expect contains(body, "\n") to be no
+    expect contains(body, "\r") to be no
+    expect contains(body, "\u000b") to be no
+    expect contains(body, "\u000c") to be no
+    expect contains(body, "\u001c") to be no
+    expect contains(body, "\u001d") to be no
+    expect contains(body, "\u001e") to be no
+    expect contains(body, "\u0085") to be no
+    expect contains(body, "\u2028") to be no
+    expect contains(body, "\u2029") to be no
+    expect contains(body, "\u0007") to be no
+    expect contains(body, "\u0008") to be no
+    expect contains(body, "\u001b") to be no
+    expect contains(body, "\u001f") to be no
+    expect contains(body, "\u007f") to be no
+    expect contains(body, "\u009b") to be no
+    expect contains(body, "\u061c") to be no
+    expect contains(body, "\u200e") to be no
+    expect contains(body, "\u200f") to be no
+    expect contains(body, "\u202a") to be no
+    expect contains(body, "\u202e") to be no
+    expect contains(body, "\u2066") to be no
+    expect contains(body, "\u2069") to be no
+  end
+  // Interpolation success results that themselves look like error sentinels
+  // or status framing are unambiguous on both checked and direct APIs.
+  set m to "$" + "{"
+  set tmpl to "hello " + m + "name}"
+  set spoof_value to "error:missing_placeholder"
+  set interp_checked to textmate.interpolate_checked(tmpl, "name", spoof_value)
+  expect interp_checked to be "ok\thello error:missing_placeholder"
+  expect textmate.unframe_ok_payload(text.slice(interp_checked, 3, (length of interp_checked) - 3)) to be "ok\t" + "hello error:missing_placeholder"
+  expect textmate.interpolate(tmpl, "name", spoof_value) to be "ok\thello error:missing_placeholder"
+  set interp_framing_value to "error:not_text\t\n\u2028\u2029"
+  set interp_framed to textmate.interpolate_checked(tmpl, "name", interp_framing_value)
+  expect interp_framed to be "ok\thello error:not_text%09%0A%u2028%u2029"
+  expect textmate.unframe_ok_payload(text.slice(interp_framed, 3, (length of interp_framed) - 3)) to be "ok\t" + "hello " + interp_framing_value
+  // Truncated percent escapes at the tail and oversized transport bodies fail closed.
+  set truncated to ["%", "%2", "%u", "%u00", "%u001", "x%", "x%u001", "x%0", "x%u001", "x%u202"]
+  for each frag in truncated
+    expect textmate.unframe_ok_payload(frag) to be "error:invalid_framing"
+  end
+  set big_body to "a"
+  while length of big_body < textmate.max_render_length()
+    set big_body to big_body + big_body
+  end
+  set over_body to big_body + "a"
+  expect textmate.unframe_ok_payload(big_body) to be "ok\t" + big_body
+  expect textmate.unframe_ok_payload(over_body) to be "error:input_too_large"
+end
+
+test "ide-003 boundary: truncated percent escapes and canonical round-trip"
+  import textmate
+  // Truncated/non-canonical percent escapes fail closed and adjacent literal
+  // percent sequences remain invertible.
+  set malformed_fragments to ["%", "%2", "%u", "%u00", "%u001", "%u001F", "%u000B", "%u000C", "%u001D", "%u008E", "%u009B", "%u200E", "%u202A", "%0a", "%0d", "%u9", "%u0009", "%u000a", "%u000d", "%u0025", "%uFFFD"]
+  for each frag in malformed_fragments
+    expect textmate.unframe_ok_payload(frag) to be "error:invalid_framing"
+  end
+  set pct_mix to "%%\t%25\u001c\u0085\u2028\u2029%"
+  set pct_frame to textmate.frame_ok_payload(pct_mix)
+  expect pct_frame to be "ok\t%25%25%09%2525%u001c%u0085%u2028%u2029%25"
+  expect textmate.unframe_ok_payload(text.slice(pct_frame, 3, (length of pct_frame) - 3)) to be "ok\t" + pct_mix
+end
+
+test "ide-003 boundary: ANSI/BEL/BS/CSI/bidi framing and interpolation"
+  import textmate
+  // Direct framer, checked escapes, and interpolation all eliminate raw
+  // terminal-control/bidi scalars from transport bodies with exact canonical
+  // escapes and round-trip through the canonical unframer.
+  set dangerous to ["\u001b", "\u0007", "\u0008", "\u000e", "\u0010", "\u001f", "\u007f", "\u009b", "\u0080", "\u061c", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]
+  set m to "$" + "{"
+  set tmpl to "hello " + m + "name}!"
+  for each ch in dangerous
+    set inp to "A" + ch + "B"
+    set expected_frame to textmate.frame_ok_payload(inp)
+    expect starts_with(expected_frame, "ok\t") to be yes
+    set body to text.slice(expected_frame, 3, (length of expected_frame) - 3)
+    expect contains(body, ch) to be no
+    expect contains(body, "\u001b") to be no
+    expect contains(body, "\u009b") to be no
+    expect textmate.unframe_ok_payload(body) to be "ok\t" + inp
+    // Raw reserved scalar in a transport body is rejected, not passed through.
+    expect textmate.unframe_ok_payload(inp) to be "error:invalid_framing"
+    set html_out to textmate.html_escape_checked(inp)
+    set json_out to textmate.json_escape_checked(inp)
+    expect starts_with(html_out, "ok\t") to be yes
+    expect starts_with(json_out, "ok\t") to be yes
+    set html_body to text.slice(html_out, 3, (length of html_out) - 3)
+    set json_body to text.slice(json_out, 3, (length of json_out) - 3)
+    expect contains(html_body, ch) to be no
+    expect contains(json_body, ch) to be no
+    expect textmate.unframe_ok_payload(html_body) to be textmate.unframe_ok_payload(text.slice(textmate.html_escape(inp), 3, (length of textmate.html_escape(inp)) - 3))
+    expect textmate.unframe_ok_payload(json_body) to be textmate.unframe_ok_payload(text.slice(textmate.json_escape(inp), 3, (length of textmate.json_escape(inp)) - 3))
+    set value to "x" + ch + "y"
+    set interp_checked to textmate.interpolate_checked(tmpl, "name", value)
+    set interp_direct to textmate.interpolate(tmpl, "name", value)
+    expect interp_direct to be interp_checked
+    expect starts_with(interp_checked, "ok\t") to be yes
+    set interp_body to text.slice(interp_checked, 3, (length of interp_checked) - 3)
+    expect contains(interp_body, ch) to be no
+    expect contains(interp_body, "\u001b") to be no
+    expect contains(interp_body, "\u009b") to be no
+    expect textmate.unframe_ok_payload(interp_body) to be "ok\t" + "hello " + value + "!"
+    expect textmate.interpolate(tmpl, "name", value) to be interp_checked
+  end
+  // Non-ASCII printable text stays intact in transport framing.
+  set unicode_input to "caf\u00e9 \u4e2d\u6587"
+  set unicode_body to textmate.frame_ok_payload(unicode_input)
+  expect unicode_body to be "ok\t" + unicode_input
+  expect textmate.unframe_ok_payload(unicode_input) to be "ok\t" + unicode_input
+end
+
+test "ide-003 boundary: unframe status distinguishes empty success and invalid bodies"
+  import textmate
+  expect textmate.frame_ok_payload("") to be "ok\t"
+  expect textmate.html_escape("") to be "ok\t"
+  expect textmate.unframe_ok_payload("") to be "ok\t"
+  expect textmate.json_escape("") to be "ok\t"
+  expect textmate.unframe_ok_payload(nothing) to be "error:not_text"
+  expect textmate.frame_ok_payload(nothing) to be "error:not_text"
+  // Distinct adversarial empty/truncated bodies fail closed.
+  expect textmate.unframe_ok_payload("%") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("%u") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("%u000") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("A\u0000B") to be "error:embedded_nul"
+  expect textmate.unframe_ok_payload("A\ufffdB") to be "error:invalid_scalar"
+  expect textmate.unframe_ok_payload("A\u0378B") to be "error:invalid_scalar"
+  // Non-canonical/reserved raw scalar bodies fail framing, never pass through.
+  expect textmate.unframe_ok_payload("%u000B") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("%u001B") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("%u009B") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("%u202E") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("A\u001bB") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("A\u0007B") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("A\u009bB") to be "error:invalid_framing"
+  expect textmate.unframe_ok_payload("A\u202eB") to be "error:invalid_framing"
+  // Legacy and checked interpolation both fail closed on invalid/missing input.
+  set m to "$" + "{"
+  set tmpl to "hello " + m + "name}"
+  expect textmate.interpolate(tmpl, "other", "x") to be "error:missing_placeholder"
+  expect textmate.interpolate(tmpl, "name", nothing) to be "error:not_text"
+  expect textmate.interpolate(tmpl, "name", "a\u0000b") to be "error:embedded_nul"
+  expect textmate.interpolate("plain", "name", "x") to be "error:missing_placeholder"
+  expect textmate.interpolate(tmpl, "other", "x") to be "error:missing_placeholder"
+  expect textmate.interpolate_checked(tmpl, "other", "x") to be "error:missing_placeholder"
+end
+
+test "ide-003 review: embedded-newline comment parity and NUL/control predicate consistency"
+  import textmate
+  // A line comment cannot span CR/LF: lex_line emits multiple tokens and
+  // classify_token rejects compound input, so is_comment must agree.
+  expect textmate.is_comment("// x\nmore") to be no
+  expect textmate.is_comment("// x\rmore") to be no
+  expect textmate.is_comment("  \n// x") to be no
+  expect textmate.classify_token("// x\nmore") to be "invalid.illegal.redblue"
+  expect length of textmate.lex_line("// x\nmore") > 1 to be yes
+  expect textmate.is_comment("// x") to be yes
+  expect textmate.is_comment("  // x") to be yes
+  // Shared line-terminator table parity: NEL (U+0085), LS (U+2028), and PS
+  // (U+2029) are terminators too and must be rejected by is_comment, never
+  // classified as a single-line comment token.
+  expect textmate.is_comment("// x\u0085more") to be no
+  expect textmate.is_comment("// x\u2028more") to be no
+  expect textmate.is_comment("// x\u2029more") to be no
+  expect textmate.is_comment("//\u0085x") to be no
+  expect textmate.is_comment("//\u2028x") to be no
+  expect textmate.is_comment("//\u2029x") to be no
+  expect textmate.classify_token("// x\u0085more") to be "invalid.illegal.redblue"
+  expect textmate.classify_token("// x\u2028more") to be "invalid.illegal.redblue"
+  expect textmate.classify_token("// x\u2029more") to be "invalid.illegal.redblue"
+  expect textmate.classify_token("// x") to be "comment.line.redblue"
+  // Public forbidden-codepoint predicate rejects NUL and every ASCII control.
+  set forbidden_cps to [0, 1, 7, 8, 9, 10, 13, 27, 31, 127, 128, 133, 155, 159]
+  for each cp in forbidden_cps
+    expect textmate.unicode_identifier_forbidden_codepoint(cp) to be yes
+  end
+  expect textmate.is_unicode_forbidden_char("\u0000") to be yes
+  expect textmate.is_unicode_forbidden_char("\u0001") to be yes
+  expect textmate.is_unicode_forbidden_char("\u007f") to be yes
+  expect textmate.is_unicode_forbidden_char("\u0085") to be yes
+  // Printable ASCII identifier scalars and non-ASCII letters remain permitted.
+  expect textmate.unicode_identifier_forbidden_codepoint(65) to be no
+  expect textmate.unicode_identifier_forbidden_codepoint(95) to be no
+  expect textmate.unicode_identifier_forbidden_codepoint(48) to be no
+  expect textmate.unicode_identifier_forbidden_codepoint(233) to be no
+end
+
+test "ide-003 review: malformed spans reject whole result instead of partial success"
+  import textmate
+  set m to "$" + "{"
+  // Raw newline after a valid span, degenerate placeholder after a valid span,
+  // and newline inside an expression string all fail the whole query closed.
+  set mixed_nl to m + "ok}\"a\n" + m + "x}"
+  expect textmate.find_interpolation_spans(mixed_nl) to be "error:unterminated_string"
+  expect textmate.has_interpolation(mixed_nl) to be "error:unterminated_string"
+  expect textmate.has_interpolation_span(mixed_nl) to be "error:unterminated_string"
+  expect textmate.find_interpolations(mixed_nl) to be "error:unterminated_string"
+  set degenerate_late to m + "ok}" + m + "}" + m + "name}"
+  expect textmate.find_interpolation_spans(degenerate_late) to be "error:empty_interpolation"
+  expect textmate.has_interpolation(degenerate_late) to be "error:empty_interpolation"
+  expect textmate.find_interpolations(degenerate_late) to be "error:empty_interpolation"
+  set expr_nl_late to m + "ok}" + m + "\"a\n\"}"
+  expect textmate.find_interpolation_spans(expr_nl_late) to be "error:unterminated_interpolation"
+  expect textmate.has_interpolation(expr_nl_late) to be "error:unterminated_interpolation"
+  // Well-formed input still returns all spans and interpolations.
+  set good to m + "ok}" + m + "name}"
+  expect length of textmate.find_interpolation_spans(good) to be 2
+  expect length of textmate.find_interpolations(good) to be 2
+  expect textmate.has_interpolation(good) to be yes
+end
+
+test "ide-003 review: 4 KiB percent/control/bidi framing is bounded and round-trips"
+  import textmate
+  // 4096-scalar adversarial unit mixing every framing metacharacter class.
+  set unit to "%\t\n\r\u001b\u007f\u0085\u2028\u202e\u2066"
+  set heavy to ""
+  set k to 0
+  while k < 409
+    set heavy to heavy + unit
+    set k to k + 1
+  end
+  set heavy to heavy + text.slice(unit, 0, 6)
+  expect length of heavy to be 4096
+  // Direct framer's 4096 output budget rejects expanded heavy input promptly.
+  expect textmate.frame_ok_payload(heavy) to be "error:output_too_large"
+  // Render-budget checked HTML path accepts the same 4 KiB input linearly.
+  set html_framed to textmate.html_escape_checked(heavy)
+  expect starts_with(html_framed, "ok\t") to be yes
+  set html_body to text.slice(html_framed, 3, (length of html_framed) - 3)
+  expect contains(html_body, "\u001b") to be no
+  expect contains(html_body, "\u202e") to be no
+  // Canonical encoded body exactly 4096 scalars decodes to the independent
+  // oracle (85 full units = 85*48 encoded scalars, then 16 literal a's).
+  set encoded_unit to "%25%09%0A%0D%u001b%u007f%u0085%u2028%u202e%u2066"
+  expect length of encoded_unit to be 48
+  set encoded_body to ""
+  set k to 0
+  while k < 85
+    set encoded_body to encoded_body + encoded_unit
+    set k to k + 1
+  end
+  set encoded_body to encoded_body + "aaaaaaaaaaaaaaaa"
+  expect length of encoded_body to be 4096
+  set expected_decoded to ""
+  set k to 0
+  while k < 85
+    set expected_decoded to expected_decoded + unit
+    set k to k + 1
+  end
+  set expected_decoded to expected_decoded + "aaaaaaaaaaaaaaaa"
+  expect textmate.unframe_ok_payload(encoded_body) to be "ok\t" + expected_decoded
+  // Malformed percent-heavy body fails closed without pathological work.
+  set bad_pct to "%"
+  while length of bad_pct < 4096
+    set bad_pct to bad_pct + bad_pct
+  end
+  set bad_pct to textmate.slice(bad_pct, 0, 4096)
+  expect textmate.unframe_ok_payload(bad_pct) to be "error:invalid_framing"
+end
+
+test "ide-003 review: nested degenerate interpolation rejected at every level"
+  import textmate
+  set m to "$" + "{"
+  // Nested empty interpolation must not be masked by a non-empty outer body.
+  set nested_empty to m + "a + " + m + "}}"
+  expect textmate.find_interpolation_spans(nested_empty) to be "error:empty_interpolation"
+  expect textmate.find_interpolations(nested_empty) to be "error:empty_interpolation"
+  expect textmate.has_interpolation(nested_empty) to be "error:empty_interpolation"
+  expect textmate.has_interpolation_span(nested_empty) to be "error:empty_interpolation"
+  expect textmate.scan_interpolation_end_validated(nested_empty, 0) to be -1
+  expect textmate.has_balanced_interpolation_content(nested_empty, 0, length of nested_empty) to be no
+  expect textmate.is_interpolation_atom(nested_empty) to be no
+  expect textmate.is_string_literal("\"" + nested_empty + "\"") to be no
+  expect textmate.token_scope(textmate.lex_line(nested_empty)[0]) to be "invalid.illegal.redblue"
+  // Whitespace-only nested degenerate body is equally rejected.
+  set nested_ws to m + "a + " + m + "   }}"
+  expect textmate.find_interpolation_spans(nested_ws) to be "error:empty_interpolation"
+  expect textmate.scan_interpolation_end_validated(nested_ws, 0) to be -1
+  // Deeply nested non-empty bodies remain valid.
+  set nested_ok to m + "a + " + m + "b}}" 
+  expect textmate.find_interpolation_spans(nested_ok) to be [[0, length of nested_ok]]
+  expect textmate.has_interpolation(nested_ok) to be yes
+  expect textmate.scan_interpolation_end_validated(nested_ok, 0) to be length of nested_ok
+end
+
+test "ide-003 review: interpolation failure contracts return explicit errors"
+  import textmate
+  set m to "$" + "{"
+  // Valid text with no simple placeholder still returns an empty list.
+  expect textmate.find_interpolations("plain text") to be []
+  expect textmate.find_interpolations_validated("plain text") to be []
+  expect textmate.has_interpolation("plain text") to be no
+  // Invalid/non-text/oversized/malformed inputs are unambiguous errors.
+  expect textmate.find_interpolations(nothing) to be "error:not_text"
+  expect textmate.find_interpolations_validated(nothing) to be "error:not_text"
+  expect textmate.has_interpolation(nothing) to be "error:not_text"
+  expect textmate.has_interpolation_span(nothing) to be "error:not_text"
+  expect textmate.find_interpolations("a\u0000b") to be "error:embedded_nul"
+  expect textmate.find_interpolations("a\ufffdb") to be "error:invalid_scalar"
+  expect textmate.has_interpolation("a\ufffdb") to be "error:invalid_scalar"
+  expect textmate.has_interpolation_span("a\ufffdb") to be "error:invalid_scalar"
+  expect textmate.find_interpolations(m + "x") to be "error:unterminated_interpolation"
+  expect textmate.find_interpolations_validated(m + "x") to be "error:unterminated_interpolation"
+  expect textmate.has_interpolation(m + "x") to be "error:unterminated_interpolation"
+  expect textmate.has_interpolation_span(m + "x") to be "error:unterminated_interpolation"
+  set huge to "a"
+  while length of huge <= textmate.max_input_length()
+    set huge to huge + huge
+  end
+  expect textmate.find_interpolations(huge) to be "error:input_too_large"
+  expect textmate.find_interpolations_validated(huge) to be "error:input_too_large"
+  expect textmate.has_interpolation(huge) to be "error:input_too_large"
+end
+
+test "ide-003 review: stubbed ownership hooks are removed, serialization is host-side"
+  import textmate
+  // Former non-locking no-op ownership/API hooks are not exported at all;
+  // real cross-process serialization lives in the host adapter's flock.
+  expect textmate.single_owner_contract is nothing to be yes
+  expect textmate.single_owner_status is nothing to be yes
+  expect textmate.single_owner_acquire is nothing to be yes
+  expect textmate.single_owner_release is nothing to be yes
+  expect textmate.api_enter is nothing to be yes
+  expect textmate.api_leave is nothing to be yes
+  expect textmate.execution_contract() to be "stateless-per-call-reentrant"
+  // Reentrant stateless calls from two interleaved "owners" cannot gate each other.
+  set m to "$" + "{"
+  expect textmate.interpolate_checked("a " + m + "x}", "x", "A") to be "ok\ta A"
+  expect textmate.html_escape_checked("<b>") to be "ok\t&lt;b&gt;"
+  expect textmate.json_escape_checked("<b>") to be "ok\t\\u003cb\\u003e"
+end
+
+test "ide-003 hardening: interpolate propagates exact malformed span reason"
+  import textmate
+  set m to "$" + "{"
+  expect textmate.interpolate_checked(m + "}", "x", "y") to be "error:empty_interpolation"
+  expect textmate.interpolate(m + "a + " + m + "}}", "x", "y") to be "error:empty_interpolation"
+  expect textmate.interpolate(m + "x", "x", "y") to be "error:unterminated_interpolation"
+  expect textmate.interpolate(m + "ok}" + m + "\"a\n\"}", "x", "y") to be "error:unterminated_interpolation"
+  expect textmate.interpolate(m + "ok}\"unterminated", "x", "y") to be "error:unterminated_string"
+  // Balanced non-simple expressions are classified explicitly as unsupported
+  // rather than collapsing into missing_placeholder.
+  expect textmate.interpolate_checked(m + "a + " + m + "b}}", "b", "B") to be "error:non_simple_interpolation"
+  expect textmate.interpolate("hi " + m + "x}", "x", "Ada") to be "ok\thi Ada"
+end
+
+test "ide-003 hardening: deep degenerate spans and identifier scalar parity"
+  import textmate
+  set m to "$" + "{"
+  // Three-level nesting with an empty innermost placeholder is rejected
+  // consistently by every validated/checked entry point.
+  set deep_empty to m + "a + " + m + "b + " + m + "   }}"
+  expect textmate.find_interpolation_spans_validated(deep_empty) to be "error:empty_interpolation"
+  expect textmate.find_interpolations_validated(deep_empty) to be "error:empty_interpolation"
+  expect textmate.has_interpolation_span(deep_empty) to be "error:empty_interpolation"
+  expect textmate.scan_interpolation_end(deep_empty, 0) to be -1
+  expect textmate.interpolation_name(deep_empty, 0, length of deep_empty) to be ""
+  // An escaped nested marker in an expression is not a placeholder and must
+  // remain a balanced, valid span.
+  set escaped_nested to m + "a + \\" + m + "}}"
+  expect textmate.find_interpolation_spans(escaped_nested) to be [[0, length of escaped_nested]]
+  // ASCII fast-path must agree exactly with Unicode scalar validation.
+  expect textmate.is_identifier_start("_") to be yes
+  expect textmate.is_identifier_start("Z") to be yes
+  expect textmate.is_identifier_start("0") to be no
+  expect textmate.is_identifier_part("0") to be yes
+  expect textmate.is_identifier_start("é") to be yes
+  expect textmate.is_identifier_part("é") to be yes
+  expect textmate.is_identifier("a_0é") to be yes
+  expect textmate.is_identifier("0a") to be no
+  expect textmate.is_identifier("a\u0000b") to be no
+  expect textmate.is_identifier_start("\u0000") to be no
+  expect textmate.is_identifier_part("\u0000") to be no
+end
+
+test "ide-003 review: supplementary reserved format scalars use lossless canonical escapes"
+  import textmate
+  // Supplementary tag characters are reserved format scalars admitted by
+  // validate_text but forbidden by host argv admission. Four-digit `%uXXXX`
+  // escapes would truncate them (U+E0001 -> U+0001), so framing emits
+  // lowercase six-digit `%uXXXXXX` escapes and unframing decodes them
+  // losslessly while rejecting non-canonical spellings.
+  set supp_cases to [
+    ["󠀁", "%u0e0001"],
+    ["󠀠", "%u0e0020"],
+    ["󠁿", "%u0e007f"]
+  ]
+  for each sc in supp_cases
+    set inp to "A" + sc[0] + "B"
+    set expected to "ok\tA" + sc[1] + "B"
+    expect textmate.validate_text(inp) to be "ok"
+    expect textmate.frame_ok_payload(inp) to be expected
+    expect textmate.unframe_ok_payload("A" + sc[1] + "B") to be "ok\t" + inp
+    expect textmate.unframe_ok_payload(inp) to be "error:invalid_framing"
+    expect textmate.html_escape_checked(inp) to be expected
+    expect textmate.json_escape_checked(inp) to be expected
+  end
+  // Explicit regressions for the reserved format scalars shared by host argv
+  // admission, identifier predicates, and the framing transport.
+  set bmp_format to ["\u00ad", "\u200b", "\u2060", "\ufeff"]
+  set bmp_escapes to ["%u00ad", "%u200b", "%u2060", "%ufeff"]
+  set bi to 0
+  while bi < length of bmp_format
+    set ch to bmp_format[bi]
+    set esc to bmp_escapes[bi]
+    expect textmate.frame_ok_payload("A" + ch + "B") to be "ok\tA" + esc + "B"
+    expect textmate.unframe_ok_payload("A" + esc + "B") to be "ok\tA" + ch + "B"
+    expect textmate.unframe_ok_payload("A" + ch + "B") to be "error:invalid_framing"
+    expect textmate.is_identifier("a" + ch + "b") to be no
+    set bi to bi + 1
+  end
+
+  // A truncated four-digit escape decodes to its own (different) scalar,
+  // never to the supplementary tag character; malformed six-digit escapes,
+  // uppercase hex, and unassigned supplementary scalars fail closed.
+  expect textmate.unframe_ok_payload("%u0001") to be "ok\t\u0001"
+  set bad_supp to [
+    "%uE00020", "%u0E0001", "%u0e0002", "%u0e007f%", "%u0e0001%u0e000",
+    "%u0e0001" + "󠀁", "A󠀁B", "%u0e0001%0"
+  ]
+  for each bad in bad_supp
+    set dec to textmate.unframe_ok_payload(bad)
+    expect starts_with(dec, "error:") to be yes
+    expect textmate.contains_nul(dec) to be no
+  end
+
+  // Exact max_input_length() direct framing boundary with eight-scalar
+  // expansion per supplementary reserved scalar.
+  set max_len to textmate.max_input_length()
+  set unit to "󠀁"
+  while length of unit < max_len
+    set unit to unit + unit
+  end
+  set direct_chars to ((max_len - 3) - ((max_len - 3) mod 8)) / 8
+  set exact_tag to text.slice(unit, 0, direct_chars)
+  set framed_tag to textmate.frame_ok_payload(exact_tag)
+  expect starts_with(framed_tag, "ok\t") to be yes
+  expect length of framed_tag to be 3 + (direct_chars * 8)
+  expect length of framed_tag <= max_len to be yes
+  expect textmate.unframe_ok_payload(text.slice(framed_tag, 3, (length of framed_tag) - 3)) to be "ok\t" + exact_tag
+  expect textmate.frame_ok_payload(exact_tag + "󠀁") to be "error:output_too_large"
+end
+
+print "textmate ide-003 boundary tests passed"

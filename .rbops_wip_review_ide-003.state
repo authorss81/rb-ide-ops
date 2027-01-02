@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2027-01-02T10:27:28.203Z level=INFO run=67552f37 message=event event.id=evt_2d5f0a74b002YO2rSp3d2Q2bEL event.created=1798885648203 event.type=agent.updated event.location.directory=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo event.location.workspaceID=undefined event.data={} http.span=444 role=server
+timestamp=2027-01-02T10:27:28.203Z level=INFO run=67552f37 message=event event.id=evt_2d5f0a74b003Xa5yIrTXWtp01O event.created=1798885648203 event.type=command.updated event.location.directory=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo event.location.workspaceID=undefined event.data={} http.span=444 role=server
+timestamp=2027-01-02T10:27:28.236Z level=INFO run=67552f37 message="watcher started" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=477 role=server
+timestamp=2027-01-02T10:27:28.840Z level=INFO run=67552f37 message=event event.id=evt_2d5f0a9c8001tLlib64kONyIqj event.created=1798885648840 event.type=provider.updated event.location.directory=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo event.location.workspaceID=undefined event.data={}
+timestamp=2027-01-02T10:27:28.853Z level=INFO run=67552f37 message=event event.id=evt_2d5f0a9d5001VYua8GgOEAwt2N event.created=1798885648853 event.type=model.updated event.location.directory=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo event.location.workspaceID=undefined event.data={} http.span=1094 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGlob "src/**/*textmate*" [90m0 matches[0m
+[0m✱ [0mGlob "**/*textmate*" [90m14 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead modules/textmate.rbl 
+[0m→ [0mRead tests/textmate_test.rbl 
+[0m→ [0mRead tests/textmate_ide003_boundary_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead modules/textmate.rbl [90m[offset=164, limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGrep "TODO|FIXME|stub|placeholder|blocked|BLOCKED_BY_CORE|panic|assert|sleep|rand|exec|system" [90min modules/textmate.rbl · 16 matches[0m
+[0m✱ [0mGrep "^(to |constant )" [90min modules/textmate.rbl · 222 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead modules/textmate.rbl [90m[offset=2442, limit=2000][0m
+[0m→ [0mRead modules/textmate.rbl [90m[offset=442, limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+Findings (adversarial review, limited to modules/textmate.rbl and tests/*textmate*):
+
+- [MAJOR] Context-escaping interpolation APIs are effectively untested for injection. `interpolate_html_checked`/`interpolate_html`/`interpolate_json_checked`/`interpolate_json` live at `modules/textmate.rbl:3701-3745`, but the main interpolation suite `tests/textmate_test.rbl:66-90` exercises only raw `interpolate`/`interpolate_checked`. No assertions in the inspected tests feed `<script>`, quotes, ampersands, or JSON-breaking scalars through the HTML/JSON interpolation entry points, which is the exact contract stated at `modules/textmate.rbl:73-76`. Add exact-output and round-trip injection tests for both APIs, including error/sentinel payloads and max-render-budget cases.
+- [MAJOR] Malformed UTF-8 byte-stream rejection is not tested at the module boundary. The decoder has explicit truncated/overlong/surrogate/lone-continuation branches at `modules/textmate.rbl:956-1019`, but the invalid-scalar tests at `tests/textmate_ide003_boundary_test.rbl:326-354` and `tests/textmate_test.rbl:744-760` only use well-formed encodings of invalid scalars (U+FFFD, surrogates via non-byte probes, private-use, unassigned). Add probes for raw malformed byte sequences (e.g. `c0 af`, `e0 80 af`, `ed a0 80`, `f4 90 80 80`, lone continuation `80`, truncated `e2 82`, invalid `c1`) through `validate_text`, `lex_line`, `char_at`, `slice`, `first_char`, `has_interpolation`, and `lex_string` to ensure fail-closed `error:invalid_scalar` rather than replacement or throw.
+- [MAJOR] Missing defensive-copy/aliasing test for `keywords()`. Every other table-returning API has mutation-isolation coverage at `tests/textmate_test.rbl:226-289` and `tests/textmate_ide003_boundary_test.rbl:284-324`, but `keywords()` (`modules/textmate.rbl:391-398`) is not tested against `append()` mutation of the returned list. If it returns the shared `tm_keyword_table` instead of a copy, a caller can corrupt module-wide keyword classification and violate the stateless/reentrancy contract documented at `modules/textmate.rbl:83-93`.
+- [MAJOR] Boundary test reports success mid-file. `tests/textmate_ide003_boundary_test.rbl:635` prints `textmate ide-003 boundary tests passed` before tests at lines 637-818 execute. A harness that treats the first success marker as completion or aborts later execution can falsely report green. Move the print to EOF after all tests.
+- [MINOR] Unreachable validation branch in `is_keyword_core`: `modules/textmate.rbl:469-474` first rejects `length > 32`, making the following `length > max_input_length()` check (`4096`) dead code. Also `is_comment_core` special-cases line terminators at `modules/textmate.rbl:2597` instead of deriving from the shared `is_line_terminator_char` table used by `lex_line`/scanners, creating drift risk.
+- [MINOR] Internal fast path bypasses text validation: `tm_find_interpolation_spans_result_internal` at `modules/textmate.rbl:3158-3174` validates only `is_text_value` and length, then returns success for NUL/invalid-scalar inputs containing no `$` or `"`. Current exported wrappers validate first, but any future internal caller or refactor can leak invalid text into successful results.
+
+NEEDS_MORE_SLICES: Add direct injection/error-path tests for `interpolate_html*`/`interpolate_json*`, malformed UTF-8 byte-stream boundary tests, `keywords()` aliasing/mutation test, and move the mid-file pass print to EOF.
+timestamp=2027-01-02T10:29:45.603Z level=INFO run=67552f37 message="Sent HTTP response" http.span=137739 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2027-01-02T10:29:45.612Z level=INFO run=67552f37 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2027-01-02T10:29:45.612Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/.git/HEAD type=file http.span=137853 role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T10:29:45.617Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo/AGENTS.md type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2027-01-02T10:29:45.618Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2027-01-02T10:29:45.619Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/etc type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/ type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/work/rb-ide-ops/rb-ide-ops/target-repo type=entries http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.628Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=137869 role=server
+timestamp=2027-01-02T10:29:45.633Z level=INFO run=67552f37 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=137874 role=server

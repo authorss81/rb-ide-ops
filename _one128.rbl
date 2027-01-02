@@ -1,0 +1,36 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: kind length is capped and bidi/format controls are rejected"
+    import TreeSitterRedblue
+    set kind_256 to ""
+    set kind_257 to ""
+    set i to 0
+    while i < 257
+        if i < 256 then
+            set kind_256 to kind_256 + "a"
+        end
+        set kind_257 to kind_257 + "a"
+        set i to i + 1
+    end
+    expect TreeSitterRedblue.kind_valid(kind_256) to be yes
+    expect TreeSitterRedblue.kind_valid(kind_257) to be no
+    expect TreeSitterRedblue.kind_valid("a\u202eb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u202ab") to be no
+    expect TreeSitterRedblue.kind_valid("a\u2066b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u2069b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u200eb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u200bb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u00adb") to be no
+    expect TreeSitterRedblue.kind_valid("a\u2028b") to be no
+    expect TreeSitterRedblue.kind_valid("a\u061cb") to be no
+    expect TreeSitterRedblue.kind_valid("\ufeff") to be no
+    expect TreeSitterRedblue.kind_valid("ident😀") to be yes
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(0, "a\u202eb", yes, 0, 1)) to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([
+        TreeSitterRedblue.node(0, "a\u2066b", yes, 0, 1)
+    ])) to be no
+    expect TreeSitterRedblue.pattern_valid(TreeSitterRedblue.named_pattern("a\u202eb")) to be no
+    expect TreeSitterRedblue.pattern_valid(TreeSitterRedblue.anonymous_pattern("a\u200bb")) to be no
+end
+

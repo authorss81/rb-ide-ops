@@ -1,0 +1,22 @@
+let s = "q"
+while length of s < 1048576
+  set s to s + s
+end
+set s to text.slice(s, 0, 1048576)
+let t = text.slice(s + "x", 0, 1048576)
+let u = text.slice(s + "y", 0, 1048575) + "r"
+let docs1 = [{uri: "file:///a.rbl", language_id: "redblue", version: 1, text: s}]
+let docs2 = [{uri: "file:///a.rbl", language_id: "redblue", version: 1, text: t}]
+let docs3 = [{uri: "file:///a.rbl", language_id: "redblue", version: 1, text: u}]
+say docs1 is docs2
+say docs1 is docs3
+let k = 0
+let c = 0
+while k < 64
+  if docs1 is docs2 then
+    set c to c + 1
+  end
+  set k to k + 1
+end
+say c
+say "done"

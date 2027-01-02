@@ -1,0 +1,12 @@
+module A
+to pub()
+  give secret()
+end
+private to secret()
+  give 42
+end
+to test_helper()
+  give secret()
+end
+export pub
+end

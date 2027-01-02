@@ -1,0 +1,44 @@
+// Tree-sitter Redblue syntax-tree query binding tests.
+import TreeSitterRedblue
+
+test "tree-sitter: no-source span cap and validation result flag"
+    import TreeSitterRedblue
+    set limit to TreeSitterRedblue.source_byte_limit()
+    set n_at_limit to TreeSitterRedblue.node(0, "x", yes, 0, limit)
+    set n_over_limit to TreeSitterRedblue.node(0, "x", yes, 0, limit + 1)
+    expect TreeSitterRedblue.span_valid(n_at_limit) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n_at_limit])) to be yes
+    set no_source_info to TreeSitterRedblue.tree_valid_result(TreeSitterRedblue.tree([n_at_limit]))
+    expect no_source_info.ok to be yes
+    expect no_source_info.bounded to be no
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([n_over_limit])) to be no
+    expect TreeSitterRedblue.all_spans_valid(TreeSitterRedblue.any_pattern(), TreeSitterRedblue.tree([n_over_limit])) to be no
+    set rejected_info to TreeSitterRedblue.tree_valid_result(TreeSitterRedblue.tree([n_over_limit]))
+    expect rejected_info.ok to be no
+    expect rejected_info.bounded to be no
+    set sourced_ok to TreeSitterRedblue.tree_valid_result(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], "a"))
+    expect sourced_ok.ok to be yes
+    expect sourced_ok.bounded to be yes
+    set numeric_ok to TreeSitterRedblue.tree_valid_result(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], 1))
+    expect numeric_ok.ok to be yes
+    expect numeric_ok.bounded to be no
+    expect numeric_ok.boundaries to be no
+    set length_only_ok to TreeSitterRedblue.tree_valid_result({nodes: [TreeSitterRedblue.node(0, "x", yes, 0, 1)], source_length: 1})
+    expect length_only_ok.ok to be yes
+    expect length_only_ok.bounded to be no
+    expect length_only_ok.boundaries to be no
+    set empty_source to TreeSitterRedblue.tree_valid_result(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "p", yes, 0, 0)], ""))
+    expect empty_source.ok to be yes
+    expect empty_source.bounded to be yes
+    expect empty_source.boundaries to be yes
+    set nothing_source to TreeSitterRedblue.tree_valid_result(TreeSitterRedblue.tree([TreeSitterRedblue.node(0, "x", yes, 0, 1)], nothing))
+    expect nothing_source.ok to be yes
+    expect nothing_source.bounded to be no
+    expect nothing_source.boundaries to be no
+    // No-source trees with absurd spans are rejected at the tree layer even
+    // though standalone node/span validation supports MAX_BYTE_OFFSET.
+    set max_off to 2147483647
+    expect TreeSitterRedblue.node_valid(TreeSitterRedblue.node(max_off, "x", yes, max_off - 1, max_off)) to be yes
+    expect TreeSitterRedblue.tree_valid(TreeSitterRedblue.tree([TreeSitterRedblue.node(max_off, "x", yes, max_off - 1, max_off)])) to be no
+end
+

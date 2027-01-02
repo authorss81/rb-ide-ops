@@ -1,0 +1,12 @@
+import textmate
+set vals to [1, yes, no, nothing, [1], ["a", "b"], ""]
+set i to 0
+for each v in vals
+  try
+    set r to textmate.is_unicode_forbidden_char(v)
+    say "idx " + i + " ok"
+  catch e
+    say "idx " + i + " THREW " + e
+  end
+  set i to i + 1
+end

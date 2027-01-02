@@ -1,0 +1,8 @@
+import textmate
+set m to "$" + "{"
+set i to 0
+while i < 128
+  set snapshot to textmate.unicode_identifier_forbidden_ranges()
+  append("snapshot", [0, 0])
+  set i to i + 1
+end

@@ -1,0 +1,28 @@
+to f(value)
+    try
+        if (value is yes) or (value is no) then
+            give back no
+        end
+        if ((value * 1) is value) and ((value - value) is 0) and (not ((value + 0.5) is value)) then
+            give back yes
+        end
+        give back no
+    catch error
+        give back no
+    end
+end
+
+set x to 0
+set chunk to 0
+set i to 0
+while chunk < 396
+    set i to 0
+    while i < 10000
+        if f(65) is yes then
+            set x to x + 1
+        end
+        set i to i + 1
+    end
+    set chunk to chunk + 1
+end
+say x

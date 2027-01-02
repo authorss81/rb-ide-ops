@@ -1,0 +1,7 @@
+import textmate
+set m to "$" + "{"
+set i to 0
+while i < 128
+  expect textmate.json_escape("\"<>\u0085") to be "ok	\\\"\\u003c\\u003e\\u0085"
+  set i to i + 1
+end

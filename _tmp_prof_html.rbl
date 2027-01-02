@@ -1,0 +1,7 @@
+import textmate
+set m to "$" + "{"
+set i to 0
+while i < 128
+  expect textmate.html_escape("<b>&\u0001") to be "ok	&lt;b&gt;&amp;&#x0001;"
+  set i to i + 1
+end

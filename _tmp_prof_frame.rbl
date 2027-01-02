@@ -1,0 +1,7 @@
+import textmate
+set m to "$" + "{"
+set i to 0
+while i < 128
+  set r to textmate.frame_ok_payload("ok\tfake")
+  set i to i + 1
+end

@@ -1,0 +1,7 @@
+import textmate
+set m to "$" + "{"
+set i to 0
+while i < 128
+  expect textmate.interpolate_checked("a " + m + "x}", "x", "a\u000bb\u000cc\u001cd") to be "ok\ta a%u000bb%u000cc%u001cd"
+  set i to i + 1
+end
