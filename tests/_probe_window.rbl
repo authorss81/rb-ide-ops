@@ -1,0 +1,11 @@
+test "probe one"
+  import rb_lsp_diag
+  set long_seg to ""
+  expect rb_lsp_diag.max_uri_length() <= 8192 to be yes
+  set i to 0
+  while i < rb_lsp_diag.max_uri_length() + 1 and i < 8193
+    set long_seg to long_seg + "a"
+    set i to i + 1
+  end
+  expect rb_lsp_diag.json_scan_string(42, 0).ok to be no
+end

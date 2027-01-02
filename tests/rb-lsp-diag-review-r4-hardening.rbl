@@ -1,0 +1,198 @@
+// ide-002 review round 4 hardening: explicit fail-closed contracts for
+// malformed predicates, invalid source ranges, decoder status, range alias
+// conflicts, bounded tests/limits, device-result splitting, and adversarial
+// `data` shapes.
+
+test "ide-002 r4: exported limits are finite and bounded for test-loop safety"
+  import rb_lsp_diag
+  expect rb_lsp_diag.max_source_length() <= 65536 to be yes
+  expect rb_lsp_diag.max_uri_length() <= 8192 to be yes
+  expect rb_lsp_diag.max_message_scan() <= 4096 to be yes
+  expect rb_lsp_diag.max_message_length() <= 4096 to be yes
+  expect rb_lsp_diag.max_sanitizer_bytes() <= 16384 to be yes
+  expect rb_lsp_diag.max_uri_scan_work() <= 394240 to be yes
+  expect rb_lsp_diag.max_json_depth() <= 64 to be yes
+  expect rb_lsp_diag.max_diagnostics() <= 10000 to be yes
+  expect rb_lsp_diag.max_payload_bytes() <= 4194304 to be yes
+  expect rb_lsp_diag.max_json_parser_work() <= 33554432 to be yes
+  for each bound_value in [
+    rb_lsp_diag.max_source_length(), rb_lsp_diag.max_uri_length(),
+    rb_lsp_diag.max_message_scan(), rb_lsp_diag.max_sanitizer_bytes(),
+    rb_lsp_diag.max_uri_scan_work(), rb_lsp_diag.max_json_depth(),
+    rb_lsp_diag.max_diagnostics(), rb_lsp_diag.max_payload_bytes()
+  ]
+    expect rb_lsp_diag.is_integral_finite(bound_value) to be yes
+    expect bound_value > 0 to be yes
+  end
+end
+
+test "ide-002 r4: malformed word positions and byte views fail closed"
+  import rb_lsp_diag
+  for each bad_pos in [1.5, -0.5, "NaN", "Infinity", "0", nothing, [], {}, yes, no, 9007199254740992, 1e300]
+    expect rb_lsp_diag.word_position_is_unicode([97, 98], bad_pos) to be no
+  end
+  expect rb_lsp_diag.word_position_is_unicode("not-a-list", 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode(["x"], 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode([300], 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode(nothing, 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode([97, 98], 0) to be yes
+  expect rb_lsp_diag.word_position_is_unicode([97, 98], 1) to be yes
+  expect rb_lsp_diag.word_position_is_unicode([97, 98], 2) to be no
+  expect rb_lsp_diag.word_position_is_unicode([45], 0) to be no
+end
+
+test "ide-002 r4: error_range fails closed for invalid source and non-records"
+  import rb_lsp_diag
+  set bad_source to "a" + json_parse("\"\\u0000\"") + "b"
+  set raw_record to { line: 1, column: 1, length: 1, message: "x", code: "RB001", severity: "error" }
+  expect rb_lsp_diag.error_range(raw_record, bad_source) to be nothing
+  expect rb_lsp_diag.error_range(raw_record, nothing) to be nothing
+  expect rb_lsp_diag.error_range(raw_record, 42) to be nothing
+  expect rb_lsp_diag.error_range(nothing, "abc") to be nothing
+  expect rb_lsp_diag.error_range([], "abc") to be nothing
+  set valid_range to rb_lsp_diag.error_range(raw_record, "abc")
+  expect valid_range.start.line to be 0
+  expect valid_range.start.character to be 0
+  expect valid_range.finish.character to be 1
+end
+
+test "ide-002 r4: percent decoder status separates valid empty from malformed"
+  import rb_lsp_diag
+  set empty_ok to rb_lsp_diag.decode_ascii_percent_segment_result("")
+  expect empty_ok.ok to be yes
+  expect empty_ok.text to be ""
+  expect empty_ok.work > 0 to be yes
+  for each bad_enc in ["%", "%2", "%GG", "%C3", "%E2%80", "%C0%AF", "%ED%A0%80", "%F4%90%80%80", "%2F", "%00", "%7F"]
+    set bad_res to rb_lsp_diag.decode_ascii_percent_segment_result(bad_enc)
+    expect bad_res.ok to be no
+    expect bad_res.text to be ""
+    expect bad_res.work > 0 to be yes
+    expect rb_lsp_diag.decode_ascii_percent_segment_work(bad_enc).ok to be no
+  end
+  set ok_res to rb_lsp_diag.decode_ascii_percent_segment_result("a%20b")
+  expect ok_res.ok to be yes
+  expect ok_res.text to be "a b"
+  expect ok_res.work > 0 to be yes
+end
+
+test "ide-002 r4: conflicting range aliases are rejected everywhere"
+  import rb_lsp_diag
+  set base_diag_json to "{\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\"}"
+  set both_equal_range to json_parse("{\"start\":{\"line\":0,\"character\":0},\"finish\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":1}}")
+  set both_diff_range to json_parse("{\"start\":{\"line\":0,\"character\":0},\"finish\":{\"line\":0,\"character\":1},\"end\":{\"line\":1,\"character\":0}}")
+  set end_only_range to json_parse("{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}")
+  set finish_only_range to { start: { line: 0, character: 0 }, finish: { line: 0, character: 1 } }
+  expect rb_lsp_diag.normalize_range_object(end_only_range) != nothing to be yes
+  expect rb_lsp_diag.normalize_range_object(finish_only_range) != nothing to be yes
+  for each bad_range in [both_equal_range, both_diff_range]
+    expect rb_lsp_diag.normalize_range_object(bad_range) to be nothing
+    set bad_diag to {
+      range: bad_range, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix"
+    }
+    expect rb_lsp_diag.normalize_diagnostic_strict(bad_diag) to be nothing
+    expect rb_lsp_diag.diagnostic_json(bad_diag) to be nothing
+    expect rb_lsp_diag.normalized_diagnostic_json(bad_diag) to be nothing
+    expect rb_lsp_diag.normalized_diagnostic_range_json(bad_diag) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([bad_diag]) to be nothing
+    expect rb_lsp_diag.publish_params_json("file:///tmp/r4.rbl", [bad_diag], 1) to be nothing
+  end
+  // Canonical wire output uses only "end", never "finish".
+  set end_diag to {
+    range: end_only_range, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix"
+  }
+  set encoded to rb_lsp_diag.diagnostic_json(end_diag)
+  expect encoded != nothing to be yes
+  expect text.contains(encoded, "\"end\":") to be yes
+  expect text.contains(encoded, "\"finish\":") to be no
+end
+
+test "ide-002 r4: adversarial data shapes are bounded or rejected without amplification"
+  import rb_lsp_diag
+  set range_value to { start: { line: 0, character: 0 }, finish: { line: 0, character: 1 } }
+  set base_diag to {
+    range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix"
+  }
+  set good_data_diag to {
+    range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok",
+    remedy: "fix", data: { remedy: "fix" }
+  }
+  set good_encoded to rb_lsp_diag.diagnostic_json(good_data_diag)
+  expect good_encoded != nothing to be yes
+  expect length(bytes_from_text(good_encoded)) <= rb_lsp_diag.max_payload_bytes() to be yes
+  expect length(bytes_from_text(good_encoded)) < 1024 to be yes
+
+  // Extra keys, aliases, wrong types, nested values, and oversized strings fail.
+  set deep_data to { remedy: "fix" }
+  set deep_i to 0
+  while deep_i < 40
+    set deep_data to { remedy: "fix", nested: deep_data }
+    set deep_i to deep_i + 1
+  end
+  set huge_remedy to ""
+  set hi to 0
+  while hi < 2000
+    set huge_remedy to huge_remedy + "x"
+    set hi to hi + 1
+  end
+  set bad_data_diags to [
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: { not_remedy: "fix" } },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: { remedy: "fix", Remedy: "fix" } },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: { remedy: "fix", extra: 1 } },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: { remedy: 1 } },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: { remedy: range_value } },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: deep_data },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: { remedy: huge_remedy } },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: [] },
+    { range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok", remedy: "fix", data: nothing }
+  ]
+  for each bad_data_diag in bad_data_diags
+    expect rb_lsp_diag.normalize_diagnostic_strict(bad_data_diag) to be nothing
+    expect rb_lsp_diag.diagnostic_json(bad_data_diag) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([bad_data_diag]) to be nothing
+    expect rb_lsp_diag.publish_params_json("file:///tmp/data.rbl", [bad_data_diag], 1) to be nothing
+  end
+  // Oversized wide data records fail before serialization.
+  set wide_json to "{\"remedy\":\"fix\""
+  set widx to 0
+  while widx < 64
+    set wide_json to wide_json + ",\"k" + to_text(widx) + "\":" + to_text(widx)
+    set widx to widx + 1
+  end
+  set wide_json to wide_json + "}"
+  set wide_data to json_parse(wide_json)
+  set wide_diag to {
+    range: range_value, severity: 1, code: "RB001", source: "redblue", message: "ok",
+    remedy: "fix", data: wide_data
+  }
+  expect rb_lsp_diag.diagnostic_json(wide_diag) to be nothing
+  expect rb_lsp_diag.publish_params_json("file:///tmp/data.rbl", [wide_diag], 1) to be nothing
+end
+
+test "ide-002 r4: Windows device result separates invalid encoding from devices"
+  import rb_lsp_diag
+  for each bad_seg in ["CON%ZZ", "CON%", "%", "%2", "PRN%G0", "COM1%2", "NUL%C0%AF", "%E2%80", "%C2%B9", nothing, 42, []]
+    set bad_res to rb_lsp_diag.is_windows_device_segment_result(bad_seg)
+    expect bad_res.ok to be no
+    expect bad_res.is_device to be no
+  end
+  for each device in ["CON", "PRN", "AUX", "NUL", "COM1", "LPT9.txt", "CON%20.txt", "COM¹"]
+    set dev_res to rb_lsp_diag.is_windows_device_segment_result(device)
+    expect dev_res.ok to be yes
+    expect dev_res.is_device to be yes
+    expect rb_lsp_diag.is_windows_device_segment(device) to be yes
+  end
+  for each non_device in ["CONSOLE", "COM", "LPT", "café", "CÖN", "CONé", "COM😀"]
+    set nd_res to rb_lsp_diag.is_windows_device_segment_result(non_device)
+    expect nd_res.ok to be yes
+    expect nd_res.is_device to be no
+    expect rb_lsp_diag.is_windows_device_segment(non_device) to be no
+  end
+  expect rb_lsp_diag.is_windows_device_segment_result("").ok to be yes
+  expect rb_lsp_diag.is_windows_device_segment_result("").is_device to be no
+  // Path/URI defense still rejects both invalid encodings and real devices.
+  for each hostile in ["/tmp/CON%ZZ", "/tmp/%", "/tmp/CON", "/tmp/COM1.txt"]
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(hostile) to be yes
+    expect rb_lsp_diag.path_has_traversal(hostile) to be yes
+    expect rb_lsp_diag.is_valid_uri("file://" + hostile) to be no
+  end
+end

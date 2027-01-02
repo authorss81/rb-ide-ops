@@ -1,0 +1,6 @@
+import rb_lsp_diag
+
+set a to rb_lsp_diag.bounded_text("éééé", 2)
+print("bounded=" + a)
+set b to rb_lsp_diag.strip_forbidden_byte_list([195, 169, 195, 169], 10)
+print("strip=" + text.join([b], ","))

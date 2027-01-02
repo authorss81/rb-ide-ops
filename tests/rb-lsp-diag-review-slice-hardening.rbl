@@ -1,0 +1,209 @@
+test "ide-002 review slice: strict UTF-8 oracle and bounded_text scalar boundaries"
+  import rb_lsp_diag
+
+  // Independent malformed/scalar byte oracle for the validated UTF-8 decoder
+  // used by bounded_text: overlong forms, lone continuations, surrogates,
+  // out-of-range scalars, truncated sequences, and non-byte entries all fail
+  // closed instead of trusting the lead byte width.
+  set bad_sequences to [
+    [128], [191], [192, 128], [193, 191], [224, 128, 128], [224, 159, 191],
+    [237, 160, 128], [237, 191, 191], [240, 143, 191, 191],
+    [244, 144, 128, 128], [245, 128, 128, 128], [255],
+    [195], [226, 130], [240, 159, 152], [195, 40, 97],
+    [226, 130, 40], [240, 159, 152, 40], [195, "169"], [128, 128, 128]
+  ]
+  for each bad in bad_sequences
+    expect rb_lsp_diag.utf8_codepoint_at(bad, 0).length to be 0
+    expect rb_lsp_diag.utf8_valid_sequence_length(bad, 0) to be 0
+  end
+  set good_oracle to [
+    [[65], 65, 1],
+    [[195, 169], 233, 2],
+    [[226, 130, 172], 8364, 3],
+    [[240, 159, 152, 128], 128512, 4],
+    [[240, 144, 128, 128], 65536, 4]
+  ]
+  for each good in good_oracle
+    expect rb_lsp_diag.utf8_codepoint_at(good[0], 0).code to be good[1]
+    expect rb_lsp_diag.utf8_valid_sequence_length(good[0], 0) to be good[2]
+  end
+  expect rb_lsp_diag.utf8_codepoint_at([240, 159, 152, 128], 0).code to be 128512
+  expect rb_lsp_diag.utf8_codepoint_at([240, 159, 152, 128], 0.5).length to be 0
+  expect rb_lsp_diag.utf8_codepoint_at([240, 159, 152, 128], "NaN").length to be 0
+
+  // Malformed byte groups passed through the exported byte sanitizer follow a
+  // deterministic maximal-subpart drop policy: malformed lead/continuation
+  // bytes are dropped while following ASCII data, including punctuation such
+  // as '(' at 40, is preserved and never consumed on an invalid 2-byte lead.
+  set malformed_payload to [65, 195, 40, 66, 226, 130, 67, 240, 159, 152, 68, 237, 160, 128, 69]
+  expect rb_lsp_diag.strip_forbidden_byte_list_with_cap(malformed_payload, 100, 100) == [65, 40, 66, 67, 68, 69] to be yes
+  expect rb_lsp_diag.strip_forbidden_byte_list_with_cap([192, 128, 224, 128, 128, 244, 144, 128, 128], 100, 100) == [] to be yes
+  // Byte and text/control sanitizers agree on preserved ASCII punctuation.
+  set nul_char to json_parse("\"\\u0000\"")
+  expect rb_lsp_diag.sanitize_diagnostic_bytes([65, 195, 40, 66], 100) to be "A(B"
+  expect rb_lsp_diag.strip_forbidden_characters("A(" + nul_char + "B") to be "A(B"
+  expect rb_lsp_diag.sanitize_diagnostic_text("A(" + nul_char + "B", 100) to be "A(B"
+
+  // Independent scalar-boundary oracle for bounded_text: no truncation may
+  // split a multibyte scalar, and non-finite/fractional caps fail closed.
+  set mixed to "😀éZ"
+  expect rb_lsp_diag.bounded_text(mixed, 1) to be "😀"
+  expect rb_lsp_diag.bounded_text(mixed, 2) to be "😀é"
+  expect rb_lsp_diag.bounded_text(mixed, 3) to be "😀éZ"
+  expect rb_lsp_diag.bounded_text(mixed, 4) to be mixed
+  for each bad_limit in [0, -1, 1.5, 9007199254740992, "NaN", "Infinity", nothing, yes, []]
+    expect rb_lsp_diag.bounded_text(mixed, bad_limit) to be ""
+  end
+  expect rb_lsp_diag.bounded_text(42, 10) to be ""
+  expect rb_lsp_diag.max_source_length() <= 65536 to be yes
+  expect rb_lsp_diag.max_source_length() > 0 to be yes
+  set msl_os to rb_lsp_diag.max_source_length()
+  expect msl_os <= 65536 to be yes
+  expect msl_os > 0 to be yes
+  set over_source to "a"
+  while length(over_source) <= msl_os and length(over_source) < 65536
+    set over_source to over_source + over_source
+  end
+  set over_source to text.slice(over_source, 0, 65537)
+  expect length(over_source) > msl_os to be yes
+  expect rb_lsp_diag.bounded_text(over_source, 100) to be ""
+  expect rb_lsp_diag.strip_forbidden_characters(over_source) to be ""
+end
+
+test "ide-002 review slice: fail-closed alias guard, audit status, and defensive table copy"
+  import rb_lsp_diag
+
+  // Direct callers treating `no` as safe must get `yes` for every malformed
+  // scalar, matching is_forbidden_codepoint and is_forbidden_uri_decoded_codepoint.
+  for each bad_cp in [-1, -0.5, 1114112, 1.5, 9007199254740992, "165", "NaN", "Infinity", nothing, yes, [], {}]
+    expect rb_lsp_diag.is_uri_compatibility_syntax_alias(bad_cp) to be yes
+    expect rb_lsp_diag.is_forbidden_codepoint(bad_cp) to be yes
+    expect rb_lsp_diag.is_forbidden_uri_decoded_codepoint(bad_cp) to be yes
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(bad_cp) to be yes
+  end
+  for each alias_cp in [8228, 8229, 8230, 8260, 8725, 12290, 65294, 65295, 65306, 65040, 65135]
+    expect rb_lsp_diag.is_uri_compatibility_syntax_alias(alias_cp) to be yes
+  end
+  expect rb_lsp_diag.is_uri_compatibility_syntax_alias(65) to be no
+  expect rb_lsp_diag.is_uri_compatibility_syntax_alias(1114109) to be no
+
+  // A well-formed but mismatching expected range table must report ok=no
+  // alongside the mismatch count (never ok=yes on a corrupted table).
+  set mismatch_audit to rb_lsp_diag.nfkc_unsafe_codepoint_audit([[160, 160]])
+  expect mismatch_audit.ok to be no
+  expect mismatch_audit.mismatches > 0 to be yes
+  expect mismatch_audit.scalars_checked to be 0
+  expect mismatch_audit.scalars_covered to be 1114112
+  expect mismatch_audit.ranges_checked to be 1
+
+  // Non-finite, fractional, unbounded, unsorted, and over-cap expected tables
+  // fail closed with ok=no before any scalar scan.
+  set malformed_audits to [
+    [[160, "NaN"]], [["NaN", 160]], [[160, "Infinity"]], [["Infinity", 160]],
+    [[160, 1.5]], [[160, -1]], [[160, 1114112]], [[160, 9007199254740992]],
+    [[160]], [[200, 200], [160, 160]], "NaN", nothing
+  ]
+  for each bad_expected in malformed_audits
+    set bad_audit to rb_lsp_diag.nfkc_unsafe_codepoint_audit(bad_expected)
+    expect bad_audit.ok to be no
+    expect bad_audit.mismatches to be -1
+    expect bad_audit.scalars_checked to be 0
+  end
+  set too_many_expected to []
+  set tme_i to 0
+  while tme_i < 1025
+    append("too_many_expected", [tme_i * 2, tme_i * 2])
+    set tme_i to tme_i + 1
+  end
+  set cap_audit to rb_lsp_diag.nfkc_unsafe_codepoint_audit(too_many_expected)
+  expect cap_audit.ok to be no
+  expect cap_audit.mismatches to be -1
+  expect cap_audit.scalars_checked to be 0
+
+  // Mutating both the outer returned list and its inner rows must never alias
+  // the module's constant table or alter subsequent copies and predicates.
+  set fixture_path to "tests/fixtures/rb_lsp_diag_nfkc_unsafe_unicode16.json"
+  if files_exists(fixture_path) == no then
+    set fixture_path to "../tests/fixtures/rb_lsp_diag_nfkc_unsafe_unicode16.json"
+  end
+  set fixture to json_parse(files_read(fixture_path))
+  set copy_one to rb_lsp_diag.nfkc_unsafe_codepoint_ranges()
+  expect copy_one == fixture.unsafe_ranges to be yes
+  set first_row to copy_one[0]
+  append("first_row", 1114111)
+  append("copy_one", [0, 1114111])
+  set copy_two to rb_lsp_diag.nfkc_unsafe_codepoint_ranges()
+  expect copy_two == fixture.unsafe_ranges to be yes
+  expect rb_lsp_diag.is_nfkc_unsafe_codepoint(160) to be yes
+  expect rb_lsp_diag.is_nfkc_unsafe_codepoint(65) to be no
+  expect rb_lsp_diag.is_forbidden_uri_decoded_codepoint(160) to be yes
+  expect rb_lsp_diag.is_forbidden_uri_decoded_codepoint(65) to be no
+end
+
+test "ide-002 review slice: exported raw-field, URI segment, and UTF-16 index caps"
+  import rb_lsp_diag
+
+  // Direct raw_field_key_work callers cannot force an unbounded key scan.
+  expect rb_lsp_diag.raw_field_key_work("not-a-list") to be 1
+  expect rb_lsp_diag.raw_field_key_work(["message", "hint"]) > 1 to be yes
+  expect rb_lsp_diag.max_record_fields() <= 16 to be yes
+  expect rb_lsp_diag.max_record_fields() > 0 to be yes
+  set many_keys to []
+  set mk_i to 0
+  set mrf_cap to rb_lsp_diag.max_record_fields()
+  expect mrf_cap <= 16 to be yes
+  expect mrf_cap > 0 to be yes
+  while mk_i < mrf_cap + 1 and mk_i < 17
+    append("many_keys", "k")
+    set mk_i to mk_i + 1
+  end
+  expect rb_lsp_diag.raw_field_key_work(many_keys) to be rb_lsp_diag.max_field_work() + 1
+
+  // Direct percent-segment oracle agrees with path policy on canonical UTF-8
+  // scalars and fails closed on forbidden decoded bytes or over-cap input.
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/caf%C3%A9.rbl") to be no
+  for each bad_path in ["/tmp/%2E%2E/x.rbl", "/tmp/a%2Fb.rbl", "/tmp/%43%4F%4E.rbl", "/tmp/a%C0%AF.rbl", "/tmp/a%ED%A0%80.rbl"]
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(bad_path) to be yes
+    expect rb_lsp_diag.path_has_traversal(bad_path) to be yes
+  end
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/a%20b.rbl") to be no
+  expect rb_lsp_diag.path_has_traversal("/tmp/a%20b.rbl") to be no
+  expect rb_lsp_diag.is_valid_uri("file:///tmp/a%20b.rbl") to be yes
+  expect rb_lsp_diag.max_uri_length() <= 8192 to be yes
+  expect rb_lsp_diag.max_uri_length() > 0 to be yes
+  set mul_seg to rb_lsp_diag.max_uri_length()
+  expect mul_seg <= 8192 to be yes
+  expect mul_seg > 0 to be yes
+  set long_seg to "a"
+  while length(long_seg) <= mul_seg and length(long_seg) < 8192
+    set long_seg to long_seg + long_seg
+  end
+  set seg_cap to mul_seg + 1
+  if seg_cap > 8193 then
+    set seg_cap to 8193
+  end
+  set long_seg to text.slice(long_seg, 0, seg_cap)
+  expect rb_lsp_diag.path_has_traversal("/tmp/" + long_seg) to be yes
+  expect rb_lsp_diag.is_valid_uri("file:///tmp/" + long_seg) to be no
+
+  // Built UTF-16 line tables fail closed on wrong-typed/over-limit direct input
+  // and recompute exact UTF-16 prefix offsets for a valid astral line.
+  expect rb_lsp_diag.is_built_utf16_table(rb_lsp_diag.utf16_line_index(42)) to be no
+  expect rb_lsp_diag.max_source_length() <= 65536 to be yes
+  set msl_hl to rb_lsp_diag.max_source_length()
+  expect msl_hl <= 65536 to be yes
+  expect msl_hl > 0 to be yes
+  set huge_line to "a"
+  while length(huge_line) <= msl_hl and length(huge_line) < 65536
+    set huge_line to huge_line + huge_line
+  end
+  set huge_line to text.slice(huge_line, 0, 65537)
+  expect length(huge_line) > msl_hl to be yes
+  expect rb_lsp_diag.is_built_utf16_table(rb_lsp_diag.utf16_line_index(huge_line)) to be no
+  set built_astral to rb_lsp_diag.utf16_line_index("😀éZ")
+  expect built_astral.offsets == [0, 2, 3, 4] to be yes
+  expect built_astral.total to be 4
+  expect rb_lsp_diag.utf16_span_offsets_fast(42, 0, 1) == { start: 0, finish: 0 } to be yes
+  expect rb_lsp_diag.utf16_span_offsets_fast("😀éZ", 1, 3) == { start: 2, finish: 4 } to be yes
+  expect rb_lsp_diag.json_scan_string(42, 0).ok to be no
+end

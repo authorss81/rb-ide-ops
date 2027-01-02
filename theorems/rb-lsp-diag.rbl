@@ -1,0 +1,464 @@
+// Redblue translation of lean/rb-lsp-diag.lean invariants for ide-002.
+import rb_lsp_diag
+
+module rb_lsp_diag_theorems
+  // Lean theorem: remedyTip_nonempty.
+  // Every compiler error category / message resolves to a non-empty remedy tip.
+  to remedy_tip_nonempty(code, message)
+    set tip to rb_lsp_diag.remedy_for(code, message)
+    if tip == "" then
+      give no
+    end
+    give yes
+  end
+
+  // ---------------------------------------------------------------------
+  // Independent specification oracle. These helpers deliberately avoid
+  // calling rb_lsp_diag's split_lines/line_at/utf16_length/underlining so a
+  // bug in the mapper cannot validate itself ("circular theorem").
+  // ---------------------------------------------------------------------
+  to oracle_finite_number(value)
+    if type_of(value) != "number" then
+      give no
+    end
+    try
+      if value != value then
+        give no
+      end
+      if value > 9007199254740991 then
+        give no
+      end
+      if value < (0 - 9007199254740991) then
+        give no
+      end
+    catch e
+      give no
+    end
+    give yes
+  end
+
+  to oracle_split_lines(source)
+    if type_of(source) != "text" then
+      give []
+    end
+    if length(source) > 65536 then
+      give []
+    end
+    // Independent CR/LF handling: split on LF first, strip the CR of each
+    // CRLF pair, then split any remaining lone CRs. Built-in text.split keeps
+    // the oracle fast enough for large theorem sweeps without calling the
+    // implementation under test.
+    set osl_out to []
+    set osl_parts to text.split(source, "\n")
+    set osl_count to length(osl_parts)
+    set osl_i to 0
+    while osl_i < osl_count
+      set osl_part to osl_parts[osl_i]
+      if osl_i < osl_count - 1 then
+        set osl_plen to length(osl_part)
+        if osl_plen > 0 then
+          set osl_last to text.slice(osl_part, osl_plen - 1, 1)
+          if osl_last == "\r" then
+            set osl_part to text.slice(osl_part, 0, osl_plen - 1)
+          end
+        end
+      end
+      set osl_cr_parts to text.split(osl_part, "\r")
+      for each osl_cr_part in osl_cr_parts
+        append("osl_out", osl_cr_part)
+      end
+      set osl_i to osl_i + 1
+    end
+    give osl_out
+  end
+
+  to oracle_utf16_units(ch)
+    if type_of(ch) != "text" or length(ch) == 0 then
+      give 0
+    end
+    // UTF-16 width is determined by the encoded scalar length: BMP = 1,
+    // supplementary plane (4 UTF-8 bytes) = surrogate pair = 2.
+    if length(bytes_from_text(ch)) == 4 then
+      give 2
+    end
+    give 1
+  end
+
+  to oracle_utf16_length(value)
+    if type_of(value) != "text" then
+      give 0
+    end
+    if length(value) > 65536 then
+      give 0
+    end
+    set out_bytes to bytes_from_text(value)
+    set out_byte_len to length(out_bytes)
+    set out_chars to length(value)
+    if out_byte_len == out_chars then
+      give out_chars
+    end
+    set out_len to 0
+    set out_i to 0
+    while out_i < out_byte_len
+      set out_b to out_bytes[out_i]
+      if out_b < 128 then
+        set out_len to out_len + 1
+        set out_i to out_i + 1
+      else
+        if out_b >= 240 then
+          set out_len to out_len + 2
+          set out_i to out_i + 4
+        else
+          if out_b >= 224 then
+            set out_len to out_len + 1
+            set out_i to out_i + 3
+          else
+            set out_len to out_len + 1
+            set out_i to out_i + 2
+          end
+        end
+      end
+    end
+    give out_len
+  end
+
+  to oracle_utf16_offset(value, char_index)
+    if type_of(value) != "text" then
+      give 0
+    end
+    if length(value) > 65536 then
+      give 0
+    end
+    set start_i to 0
+    if oracle_finite_number(char_index) == yes then
+      set start_i to floor(char_index)
+    end
+    if start_i < 0 then
+      set start_i to 0
+    end
+    if start_i > length(value) then
+      set start_i to length(value)
+    end
+    set off_bytes to bytes_from_text(value)
+    set off_byte_len to length(off_bytes)
+    if off_byte_len == length(value) then
+      give start_i
+    end
+    set off_units to 0
+    set off_i to 0
+    set off_chars to 0
+    while off_chars < start_i and off_i < off_byte_len
+      set off_b to off_bytes[off_i]
+      if off_b < 128 then
+        set off_units to off_units + 1
+        set off_i to off_i + 1
+      else
+        if off_b >= 240 then
+          set off_units to off_units + 2
+          set off_i to off_i + 4
+        else
+          if off_b >= 224 then
+            set off_units to off_units + 1
+            set off_i to off_i + 3
+          else
+            set off_units to off_units + 1
+            set off_i to off_i + 2
+          end
+        end
+      end
+      set off_chars to off_chars + 1
+    end
+    give off_units
+  end
+
+  to oracle_line_at(lines, index)
+    if type_of(lines) != "list" or length(lines) == 0 then
+      give ""
+    end
+    set ol_index to 0
+    if oracle_finite_number(index) == yes then
+      set ol_index to floor(index)
+    end
+    if ol_index < 0 then
+      set ol_index to 0
+    end
+    if ol_index >= length(lines) then
+      set ol_index to length(lines) - 1
+    end
+    if type_of(lines[ol_index]) != "text" then
+      give ""
+    end
+    give lines[ol_index]
+  end
+
+  to oracle_clamp_column(line_length, column)
+    if column < 0 then
+      give 0
+    end
+    if column > line_length then
+      give line_length
+    end
+    give column
+  end
+
+  // Mirrors lean/rb-lsp-diag.lean underlineEnd directly.
+  to oracle_underline_end(line_length, start, span)
+    set os_start to oracle_clamp_column(line_length, start)
+    if os_start >= line_length then
+      give os_start
+    end
+    set os_width to span
+    if os_width < 1 then
+      set os_width to 1
+    end
+    set os_end to os_start + os_width
+    if os_end > line_length then
+      set os_end to line_length
+    end
+    give os_end
+  end
+
+  // Lean theorem: underlineEnd_ge_start and underlineEnd_le_lineLength,
+  // lifted to LSP's UTF-16 code-unit positions and CRLF-normalized lines.
+  to underline_range_well_formed(error, source)
+    set d to rb_lsp_diag.to_diagnostic(error, source)
+    if type_of(d) != "record" then
+      give no
+    end
+    if d.range.start.line != d.range.finish.line then
+      give no
+    end
+    if d.range.start.character > d.range.finish.character then
+      give no
+    end
+    set lines to oracle_split_lines(source)
+    if length(lines) == 0 then
+      if d.range.start.line != 0 or d.range.finish.character != 0 then
+        give no
+      end
+      give yes
+    end
+    if d.range.start.line >= length(lines) then
+      give no
+    end
+    set line_text to oracle_line_at(lines, d.range.start.line)
+    if d.range.finish.character > oracle_utf16_length(line_text) then
+      give no
+    end
+    give yes
+  end
+
+
+  // Lean theorem: mkDiagnostic_wellFormed combined with required LSP metadata.
+  to diagnostic_well_formed(error, source)
+    if underline_range_well_formed(error, source) == no then
+      give no
+    end
+    set d to rb_lsp_diag.to_diagnostic(error, source)
+    if type_of(d) != "record" then
+      give no
+    end
+    if length(d.remedy) == 0 then
+      give no
+    end
+    if d.source != "redblue" then
+      give no
+    end
+    if d.severity < 1 or d.severity > 4 then
+      give no
+    end
+    give yes
+  end
+
+  // Validate one zero-based LSP position: both coordinates must be finite,
+  // non-negative integers (never negative, fractional, or NaN/Infinity).
+  to theorem_position_well_formed(position)
+    if type_of(position) != "record" then
+      give no
+    end
+    set p_line to nothing
+    set p_char to nothing
+    try
+      set p_line to position.line
+      set p_char to position.character
+    catch e
+      give no
+    end
+    if oracle_finite_number(p_line) == no or oracle_finite_number(p_char) == no then
+      give no
+    end
+    if p_line != floor(p_line) or p_char != floor(p_char) then
+      give no
+    end
+    if p_line < 0 or p_char < 0 then
+      give no
+    end
+    give yes
+  end
+
+  // Check a diagnostic produced by the runtime wire/map paths (not just a raw error).
+  to diagnostic_record_well_formed(d, source)
+    if type_of(d) != "record" then
+      give no
+    end
+    if type_of(d.range) != "record" then
+      give no
+    end
+    if theorem_position_well_formed(d.range.start) == no then
+      give no
+    end
+    if theorem_position_well_formed(d.range.finish) == no then
+      give no
+    end
+    if d.range.start.line != d.range.finish.line then
+      give no
+    end
+    if d.range.start.character > d.range.finish.character then
+      give no
+    end
+    set lines to oracle_split_lines(source)
+    if length(lines) == 0 then
+      if d.range.start.line != 0 or d.range.finish.line != 0 or d.range.start.character != 0 or d.range.finish.character != 0 then
+        give no
+      end
+    else
+      if d.range.start.line < 0 or d.range.start.line >= length(lines) then
+        give no
+      end
+      set line_text to oracle_line_at(lines, d.range.start.line)
+      set line_utf16_length to oracle_utf16_length(line_text)
+      if d.range.start.character > line_utf16_length then
+        give no
+      end
+      if d.range.finish.character > line_utf16_length then
+        give no
+      end
+    end
+    if type_of(d.remedy) != "text" then
+      give no
+    end
+    if length(d.remedy) == 0 then
+      give no
+    end
+    if d.source != "redblue" then
+      give no
+    end
+    if d.severity < 1 or d.severity > 4 then
+      give no
+    end
+    if type_of(d.code) != "text" then
+      give no
+    end
+    if length(d.code) == 0 then
+      give no
+    end
+    if type_of(d.message) != "text" then
+      give no
+    end
+    give yes
+  end
+
+  // Connect a raw/normalized dynamic record to the same invariants as the Lean model.
+  to normalized_diagnostic_well_formed(raw, source)
+    set d to rb_lsp_diag.to_diagnostic(raw, source)
+    give diagnostic_record_well_formed(d, source)
+  end
+
+  // Wire-path theorem: parse raw JSON, map it, and verify every emitted record.
+  // Malformed/non-list payloads fail the theorem (fail-closed is asserted by
+  // dedicated publish/parse tests, not miscounted as well-formed here).
+  to json_diagnostic_well_formed(raw_json, source)
+    set diagnostics to rb_lsp_diag.diagnostics_from_json(raw_json, source)
+    if type_of(diagnostics) != "list" then
+      give no
+    end
+    for each d in diagnostics
+      if diagnostic_record_well_formed(d, source) == no then
+        give no
+      end
+    end
+    give yes
+  end
+
+  // Serialized LSP diagnostic uses "end" (internal records use "finish").
+  // Lift a parsed wire record back to the internal shape checked by the model.
+  to wire_diagnostic_well_formed(d, source)
+    if type_of(d) != "record" then
+      give no
+    end
+    if type_of(d.range) != "record" then
+      give no
+    end
+    set range_keys to keys(d.range)
+    set range_values to values(d.range)
+    set start_pos to nothing
+    set finish_pos to nothing
+    set key_index to 0
+    while key_index < length(range_keys)
+      if range_keys[key_index] == "start" then
+        set start_pos to range_values[key_index]
+      end
+      if range_keys[key_index] == "end" then
+        set finish_pos to range_values[key_index]
+      end
+      set key_index to key_index + 1
+    end
+    if type_of(start_pos) != "record" then
+      give no
+    end
+    if type_of(finish_pos) != "record" then
+      give no
+    end
+    set internal to {
+      range: { start: start_pos, finish: finish_pos },
+      severity: d.severity,
+      code: d.code,
+      source: d.source,
+      message: d.message,
+      remedy: d.remedy
+    }
+    if diagnostic_record_well_formed(internal, source) == no then
+      give no
+    end
+    if type_of(d.data) != "record" then
+      give no
+    end
+    if d.data.remedy != d.remedy then
+      give no
+    end
+    if text.contains(d.message, "remedy:") == no then
+      give no
+    end
+    give yes
+  end
+
+  // Full parsed publishDiagnostics notification invariant, including wire shape.
+  to publish_notification_well_formed(notification, source)
+    if type_of(notification) != "record" then
+      give no
+    end
+    if notification.jsonrpc != "2.0" then
+      give no
+    end
+    if notification.method != "textDocument/publishDiagnostics" then
+      give no
+    end
+    if type_of(notification.params) != "record" then
+      give no
+    end
+    if type_of(notification.params.uri) != "text" then
+      give no
+    end
+    if type_of(notification.params.diagnostics) != "list" then
+      give no
+    end
+    for each d in notification.params.diagnostics
+      if wire_diagnostic_well_formed(d, source) == no then
+        give no
+      end
+    end
+    give yes
+  end
+
+  export all
+end

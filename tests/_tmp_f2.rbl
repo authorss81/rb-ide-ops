@@ -1,0 +1,49 @@
+test "ide-002: real LSP DocumentUris and raw/encoded Windows drives publish cleanly"
+  import rb_lsp_diag
+  set src to "abc"
+  set errors to [{ line: 1, column: 1, length: 1, code: "RB001", severity: "error", message: "boom", hint: "" }]
+  set raw to "[{\"line\":1,\"column\":1,\"message\":\"boom\"}]"
+
+  set real_uris to [
+    "file:///C:/work/a.rbl",
+    "file:///c:/work/a.rbl",
+    "file:///C%3A/work/a.rbl",
+    "vscode-vfs://github/owner/repo/a.rbl",
+    "vscode-notebook-cell:/home/user/notebook.ipynb#W0sZmlsZQ%3D%3D",
+    "vscode-userdata:/home/user/settings.json",
+    "vscode-memfs:/memfs/a.rbl"
+  ]
+  for each uri_value in real_uris
+    expect rb_lsp_diag.is_valid_uri(uri_value) to be yes
+    expect rb_lsp_diag.sanitize_uri(uri_value) to be uri_value
+    expect rb_lsp_diag.publish_params(uri_value, errors, src, 1).uri to be uri_value
+    expect json_parse(rb_lsp_diag.publish_raw_json(uri_value, raw, src, 1)).params.uri to be uri_value
+  end
+  // Hostile drive aliases and traversal under real schemes remain rejected.
+  set hostile_uris to [
+    "file:///tmp/C:/x.rbl",
+    "file:///tmp/C%3A/x.rbl",
+    "file:///C:/tmp/D:/x.rbl",
+    "file:///C:/work/../x.rbl",
+    "file:///C:/work/%2e%2e/x.rbl",
+    "file:///C%3Afoo/x.rbl",
+    "file:///C:/work/a.rbl.",
+    "vscode-notebook-cell:/home/user/%2e%2e/secret.ipynb",
+    "vscode-vfs://github/owner/../repo/a.rbl",
+    "javascript:alert(1)",
+    "data:text/plain,a",
+    "http://example.com/a.rbl"
+  ]
+  for each uri_value in hostile_uris
+    expect rb_lsp_diag.is_valid_uri(uri_value) to be no
+    expect rb_lsp_diag.sanitize_uri(uri_value) to be ""
+    expect rb_lsp_diag.publish_params(uri_value, errors, src, 1) to be nothing
+    expect rb_lsp_diag.publish_notification_json(uri_value, errors, src, 1) to be nothing
+  end
+  // Explicit scheme policy is pluggable and keeps traversal checks active.
+  expect rb_lsp_diag.is_valid_uri_with_schemes("rb-custom://host/work/a.rbl", ["rb-custom"]) to be yes
+  expect rb_lsp_diag.sanitize_uri_with_schemes("rb-custom:/work/a.rbl", ["rb-custom"]) to be "rb-custom:/work/a.rbl"
+  expect rb_lsp_diag.is_valid_uri_with_schemes("rb-custom:/work/%2e%2e/a.rbl", ["rb-custom"]) to be no
+  expect rb_lsp_diag.is_valid_uri_with_schemes("javascript:alert(1)", ["rb-custom"]) to be no
+end
+

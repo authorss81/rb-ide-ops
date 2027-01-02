@@ -1,0 +1,1224 @@
+
+test "review fix: mapper ranges match independent Lean-model oracle vectors"
+  import rb_lsp_diag
+  set combining_acute to json_parse("\"\\u0301\"")
+  // Hardcoded independent fixture vectors from the Lean UTF-16 model:
+  // lines, expected UTF-16 length, expected UTF-16 offset per code point.
+  set fixture_lines to ["", "abc", "😀x", "A😀B", "e" + combining_acute + "x", "中😀é"]
+  set fixture_units to [0, 3, 3, 4, 3, 4]
+  set fixture_offsets to [
+    [0],
+    [0, 1, 2, 3],
+    [0, 2, 3],
+    [0, 1, 3, 4],
+    [0, 1, 2, 3],
+    [0, 1, 3, 4]
+  ]
+  set fi to 0
+  while fi < length(fixture_lines)
+    set line to fixture_lines[fi]
+    expect rb_lsp_diag.utf16_length(line) to be fixture_units[fi]
+    set oracle_u16_offsets to fixture_offsets[fi]
+    set cp_len to length(line)
+    set start_char to 0
+    while start_char <= cp_len
+      set span to 0
+      while span <= 2
+        set exp_cp_end to start_char
+        if start_char < cp_len then
+          set width to span
+          if width < 1 then
+            set width to 1
+          end
+          set exp_cp_end to start_char + width
+          if exp_cp_end > cp_len then
+            set exp_cp_end to cp_len
+          end
+        end
+        set expected_start to oracle_u16_offsets[start_char]
+        set expected_end to oracle_u16_offsets[exp_cp_end]
+        set got to rb_lsp_diag.error_range_from_values_with_indices(1, start_char + 1, span, [line], nothing)
+        expect got.start.line to be 0
+        expect got.finish.line to be 0
+        expect got.start.character to be expected_start
+        expect got.finish.character to be expected_end
+        set span to span + 1
+      end
+      set start_char to start_char + 1
+    end
+    set fi to fi + 1
+  end
+end
+
+test "hardening: direct helpers share URI percent policy, byte caps, and strict UTF-8 inference"
+  import rb_lsp_diag
+
+  // Every 0..255 single percent escape must get the same trust decision from
+  // path_has_forbidden_percent_encoding, path_has_traversal, and is_valid_uri.
+  // Safe printable ASCII filename bytes decode once and stay accepted; high
+  // bytes are lone malformed UTF-8 sequences and controls/separators/unsafe
+  // punctuation fail closed.
+  set hex_digits to "0123456789ABCDEF"
+  set rejected_ascii to [34, 47, 58, 60, 62, 63, 92, 94, 96, 123, 124, 125]
+  set esc to 0
+  while esc < 256
+    set code_hex to text.slice(hex_digits, floor(esc / 16), 1) + text.slice(hex_digits, esc % 16, 1)
+    set sample_path to "/tmp/a%" + code_hex + "b.rbl"
+    set sample_uri to "file://" + sample_path
+    set should_forbid to yes
+    if esc >= 32 and esc <= 126 and contains(rejected_ascii, esc) == no then
+      set should_forbid to no
+    end
+    if should_forbid == yes then
+      expect rb_lsp_diag.is_allowed_percent_encoded_ascii(esc) to be no
+      expect rb_lsp_diag.path_has_forbidden_percent_encoding(sample_path) to be yes
+      expect rb_lsp_diag.path_has_traversal(sample_path) to be yes
+      expect rb_lsp_diag.is_valid_uri(sample_uri) to be no
+    else
+      expect rb_lsp_diag.is_allowed_percent_encoded_ascii(esc) to be yes
+      expect rb_lsp_diag.path_has_forbidden_percent_encoding(sample_path) to be no
+      expect rb_lsp_diag.path_has_traversal(sample_path) to be no
+      expect rb_lsp_diag.is_valid_uri(sample_uri) to be yes
+    end
+    set esc to esc + 1
+  end
+
+  // Multi-byte UTF-8 percent scalars: canonical valid scalars survive and
+  // forbidden/overlong/surrogate/truncated scalars fail closed identically.
+  for each valid_escape in ["%C3%A9", "%F0%9F%98%80", "%E4%B8%AD"]
+    set good_path to "/tmp/file_" + valid_escape + ".rbl"
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(good_path) to be no
+    expect rb_lsp_diag.path_has_traversal(good_path) to be no
+    expect rb_lsp_diag.is_valid_uri("file://" + good_path) to be yes
+  end
+  for each bad_escape in [
+    "%E2%80%A4", "%E2%80%A5", "%EF%B9%92", "%E2%80%AE", "%EF%BC%8E",
+    "%C0%AF", "%ED%A0%80", "%F4%90%80%80", "%E2%80", "%C3%A9%C3",
+    "%C3%2E", "%43%4F%4E", "%63%6f%6e", "%2E%2E", "%3A", "%2F"
+  ]
+    set bad_path to "/tmp/" + bad_escape + "/x.rbl"
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(bad_path) to be yes
+    expect rb_lsp_diag.path_has_traversal(bad_path) to be yes
+    expect rb_lsp_diag.is_valid_uri("file://" + bad_path) to be no
+  end
+
+  // Byte/text sanitizer caps agree at the exact max_sanitizer_bytes boundary.
+  set ascii_limit to rb_lsp_diag.max_sanitizer_bytes()
+  expect ascii_limit to be 16384
+  set exact_bytes to []
+  set fill_i to 0
+  while fill_i < ascii_limit
+    append("exact_bytes", 97)
+    set fill_i to fill_i + 1
+  end
+  set exact_text to rb_lsp_diag.sanitize_diagnostic_bytes(exact_bytes, ascii_limit)
+  expect length(exact_text) to be ascii_limit
+  expect rb_lsp_diag.sanitize_diagnostic_text(exact_text, ascii_limit) to be exact_text
+  append("exact_bytes", 97)
+  expect rb_lsp_diag.sanitize_diagnostic_bytes(exact_bytes, ascii_limit + 1) to be ""
+  expect length(rb_lsp_diag.strip_forbidden_byte_list(exact_bytes, ascii_limit + 1)) to be 0
+
+  // Strict UTF-8 decoding in inference: malformed/truncated lead or continuation
+  // bytes fail closed to a bounded one-character span without byte-index drift.
+  for each bad_bytes in [
+    [226, 40, 97, 98, 99],
+    [240, 159, 152],
+    [128, 98],
+    [195, 40, 97],
+    [97, 98, 226, 40, 99, 100],
+    [240, 159, 152, 128, 195, 40, 97]
+  ]
+    set inf to rb_lsp_diag.infer_length_from_positions_budgeted([bad_bytes], 1, 1, 100)
+    expect inf.length to be 1
+    expect inf.cost <= 100 to be yes
+  end
+  // A valid multibyte prefix followed by malformed bytes is also bounded.
+  set prefix_bad to rb_lsp_diag.infer_length_from_positions_budgeted([[97, 195, 169, 226, 40, 98]], 1, 3, 100)
+  expect prefix_bad.cost <= 100 to be yes
+  expect prefix_bad.length to be 1
+end
+
+test "hardening slice: raw path bytes, drive-colon suffix, byte caps, and strict UTF-8 inference stay aligned"
+  import rb_lsp_diag
+
+  // Raw path bytes rejected by path_has_traversal must match is_valid_uri's
+  // is_uri_character policy (plus '%' which introduces validated escapes).
+  set forbidden_raw to [0, 10, 32, 34, 35, 60, 62, 63, 92, 94, 96, 123, 124, 125, 127, 128, 255]
+  for each rb in forbidden_raw
+    expect rb_lsp_diag.is_forbidden_raw_uri_path_byte(rb) to be yes
+  end
+  set allowed_raw to [37, 45, 46, 47, 48, 65, 90, 95, 97, 122, 126, 58, 64, 91, 93, 33, 36, 38, 39, 40, 41, 42, 43, 44, 59, 61]
+  for each ab in allowed_raw
+    expect rb_lsp_diag.is_forbidden_raw_uri_path_byte(ab) to be no
+  end
+  for each raw_byte in forbidden_raw
+    if raw_byte >= 32 and raw_byte < 128 then
+      set raw_ch to bytes_text([raw_byte])
+      set probe_path to "/tmp/a" + raw_ch + "b.rbl"
+      expect rb_lsp_diag.path_has_traversal(probe_path) to be yes
+      expect rb_lsp_diag.is_valid_uri("file://" + probe_path) to be no
+    end
+  end
+
+  // Percent-encoded ASCII policy is RFC 3986 decode-once: safe printable
+  // filename bytes (including space, '#', and '%' data) are accepted, while
+  // controls, separators, colon, and unsafe punctuation fail closed.
+  for each rejected_code in [0, 10, 34, 47, 58, 60, 62, 63, 92, 94, 96, 123, 124, 125, 127, 128, 255]
+    expect rb_lsp_diag.is_allowed_percent_encoded_ascii(rejected_code) to be no
+  end
+  for each allowed_code in [32, 35, 37, 43, 45, 46, 48, 65, 95, 97, 126]
+    expect rb_lsp_diag.is_allowed_percent_encoded_ascii(allowed_code) to be yes
+  end
+  set pct_hex to "0123456789ABCDEF"
+  set pct_code to 0
+  while pct_code < 128
+    set pct_escape to "%" + text.slice(pct_hex, floor(pct_code / 16), 1) + text.slice(pct_hex, pct_code % 16, 1)
+    set pct_path to "/tmp/a" + pct_escape + "b.rbl"
+    if rb_lsp_diag.is_allowed_percent_encoded_ascii(pct_code) == yes then
+      expect rb_lsp_diag.path_has_forbidden_percent_encoding(pct_path) to be no
+      expect rb_lsp_diag.path_has_traversal(pct_path) to be no
+      expect rb_lsp_diag.is_valid_uri("file://" + pct_path) to be yes
+      expect rb_lsp_diag.sanitize_uri("file://" + pct_path) to be "file://" + pct_path
+    else
+      expect rb_lsp_diag.path_has_forbidden_percent_encoding(pct_path) to be yes
+      expect rb_lsp_diag.path_has_traversal(pct_path) to be yes
+      expect rb_lsp_diag.is_valid_uri("file://" + pct_path) to be no
+      expect rb_lsp_diag.sanitize_uri("file://" + pct_path) to be ""
+    end
+    set pct_code to pct_code + 1
+  end
+  for each bad_code in [-1, 32.5, "NaN", "Infinity", nothing, yes, "32"]
+    expect rb_lsp_diag.is_allowed_percent_encoded_ascii(bad_code) to be no
+  end
+  for each non_ascii_ok in ["/tmp/caf%C3%A9.rbl", "/tmp/caf%c3%a9.rbl"]
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(non_ascii_ok) to be no
+    expect rb_lsp_diag.path_has_traversal(non_ascii_ok) to be no
+    expect rb_lsp_diag.is_valid_uri("file://" + non_ascii_ok) to be yes
+  end
+
+  // Canonical encoded drive colon is accepted only as a complete leading
+  // "/<letter>%3A" segment; a longer "<letter>%3Asuffix" is rejected by both.
+  set drive_ok to ["/C%3A", "/C%3a", "/C%3A/work/a.rbl", "/c%3A/work/a.rbl", "/c%3a/work/a.rbl"]
+  for each dok in drive_ok
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(dok) to be no
+    expect rb_lsp_diag.path_has_traversal(dok) to be no
+    expect rb_lsp_diag.is_valid_uri("file://" + dok) to be yes
+  end
+  set drive_bad to ["/C%3Afoo", "/C%3A.exe", "/C%3A/work/%43%4F%4E", "/tmp/C%3A/work/a.rbl"]
+  for each dbad in drive_bad
+    expect rb_lsp_diag.path_has_traversal(dbad) to be yes
+    expect rb_lsp_diag.is_valid_uri("file://" + dbad) to be no
+  end
+
+  // 4096 astral code points = 16384 UTF-8 bytes is the exact accepted boundary
+  // for both byte and text sanitizers; one more byte fails closed on both.
+  set astral_unit to bytes_text([240, 159, 152, 128])
+  set astral_max to ""
+  set am_i to 0
+  while am_i < 4096
+    set astral_max to astral_max + astral_unit
+    set am_i to am_i + 1
+  end
+  expect length(astral_max) to be 4096
+  expect length(bytes_from_text(astral_max)) to be rb_lsp_diag.max_sanitizer_bytes()
+  expect rb_lsp_diag.sanitize_diagnostic_bytes(bytes_from_text(astral_max), rb_lsp_diag.max_sanitizer_bytes()) to be astral_max
+  expect rb_lsp_diag.strip_forbidden_characters(astral_max) to be astral_max
+  set over_cap to bytes_from_text(astral_max)
+  append("over_cap", 97)
+  expect rb_lsp_diag.sanitize_diagnostic_bytes(over_cap, rb_lsp_diag.max_sanitizer_bytes() + 1) to be ""
+  expect rb_lsp_diag.strip_forbidden_byte_list(over_cap, rb_lsp_diag.max_sanitizer_bytes() + 1) == [] to be yes
+
+  // Strict UTF-8 prefix/token stepping: malformed sequences at prefix or token
+  // positions never advance byte_index past byte_len or drift char_index.
+  set malformed_lines to [
+    [195],
+    [226, 130],
+    [240, 159, 152],
+    [65, 66, 195, 40],
+    [65, 66, 226, 130, 40],
+    [240, 159, 152, 128, 195, 40, 97]
+  ]
+  for each bad_line in malformed_lines
+    set col to 1
+    while col <= length(bad_line)
+      set inf to rb_lsp_diag.infer_length_from_positions_budgeted([bad_line], 1, col, 100)
+      expect inf.length >= 1 to be yes
+      expect inf.length <= 1024 to be yes
+      expect inf.cost <= 100 to be yes
+      set col to col + 1
+    end
+  end
+  expect rb_lsp_diag.infer_length_from_positions_budgeted(["aé😀b"], 1, 2, 100).length to be 3
+  expect rb_lsp_diag.infer_length_from_positions_budgeted(["aé😀b"], 1, 3, 100).length to be 2
+  expect rb_lsp_diag.infer_length_from_positions_budgeted(["aé😀b"], 1, 4, 100).length to be 1
+end
+
+test "hardening slice: repeated separators, truncated UTF-8, and cap boundary stay aligned"
+  import rb_lsp_diag
+
+  // Direct path_has_traversal callers share is_valid_uri's rejection of
+  // repeated separators (UNC/authority confusion), while canonical paths stay
+  // accepted by both helpers.
+  set repeated_sep_paths to ["/tmp//x.rbl", "/tmp///x.rbl", "/tmp/ok.rbl//", "/tmp//"]
+  for each sep_path in repeated_sep_paths
+    expect rb_lsp_diag.path_has_traversal(sep_path) to be yes
+    expect rb_lsp_diag.is_valid_uri("file://" + sep_path) to be no
+  end
+  expect rb_lsp_diag.path_has_traversal("//tmp/x.rbl") to be yes
+  for each ok_path in ["/tmp/ok.rbl", "/C%3A/work/a.rbl", "/tmp/caf%C3%A9.rbl"]
+    expect rb_lsp_diag.path_has_traversal(ok_path) to be no
+    expect rb_lsp_diag.is_valid_uri("file://" + ok_path) to be yes
+  end
+  // Percent-encoded ASCII space is aligned with raw-byte forbidden policy.
+  expect rb_lsp_diag.path_has_traversal("/tmp/a%20b.rbl") to be no
+  expect rb_lsp_diag.is_valid_uri("file:///tmp/a%20b.rbl") to be yes
+
+  // Truncated multibyte sequences at arbitrary columns never advance
+  // byte_index past byte_len or desynchronize char_index.
+  set truncated_sequences to [
+    [195],
+    [226, 130],
+    [240, 159, 152],
+    [97, 195],
+    [97, 98, 226, 130, 40],
+    [240, 159, 152, 128, 195, 169, 226]
+  ]
+  for each trunc in truncated_sequences
+    set col to 1
+    while col <= length(trunc) + 2
+      set inf to rb_lsp_diag.infer_length_from_positions_budgeted([trunc], 1, col, 100)
+      expect inf.length >= 1 to be yes
+      expect inf.length <= 1024 to be yes
+      expect inf.cost <= 100 to be yes
+      set col to col + 1
+    end
+  end
+  expect rb_lsp_diag.infer_length_from_positions_budgeted(["abcdef"], 1, 3, -5).length to be 1
+  expect rb_lsp_diag.infer_length_from_positions_budgeted(["a😀b"], 1, 2, 1).length to be 1
+  expect rb_lsp_diag.infer_length_from_positions_budgeted(["a😀b"], 1, 1, 100).length to be 3
+
+  // Byte and text sanitizers agree at the exact 16384-byte cap even when a
+  // forbidden control byte is stripped, and fail closed at cap + 1.
+  expect rb_lsp_diag.max_sanitizer_bytes() <= 16384 to be yes
+  expect rb_lsp_diag.max_sanitizer_bytes() > 0 to be yes
+  set mixed_ok to []
+  set mi to 0
+  set msb_t1 to rb_lsp_diag.max_sanitizer_bytes()
+  expect msb_t1 <= 16384 to be yes
+  expect msb_t1 > 0 to be yes
+  while mi < msb_t1 and mi < 16384
+    if mi == 0 then
+      append("mixed_ok", 10)
+    else
+      append("mixed_ok", 97)
+    end
+    set mi to mi + 1
+  end
+  set expected_clean to []
+  set ei to 1
+  set msb_t2 to rb_lsp_diag.max_sanitizer_bytes()
+  expect msb_t2 <= 16384 to be yes
+  expect msb_t2 > 0 to be yes
+  while ei < msb_t2 and ei < 16384
+    append("expected_clean", 97)
+    set ei to ei + 1
+  end
+  expect rb_lsp_diag.strip_forbidden_byte_list(mixed_ok, rb_lsp_diag.max_sanitizer_bytes() + 1) == expected_clean to be yes
+  expect rb_lsp_diag.sanitize_diagnostic_bytes(mixed_ok, rb_lsp_diag.max_sanitizer_bytes() + 1) == bytes_text(expected_clean) to be yes
+  expect rb_lsp_diag.strip_forbidden_characters(bytes_text(mixed_ok)) == bytes_text(expected_clean) to be yes
+  append("mixed_ok", 97)
+  expect rb_lsp_diag.sanitize_diagnostic_bytes(mixed_ok, rb_lsp_diag.max_sanitizer_bytes() + 1) to be ""
+  expect rb_lsp_diag.strip_forbidden_byte_list(mixed_ok, rb_lsp_diag.max_sanitizer_bytes() + 1) == [] to be yes
+end
+
+test "final review slice: relative path policy, noncharacters, forged seal and internal helpers"
+  import rb_lsp_diag
+
+  // Differential path policy: relative/empty paths are traversal-unsafe and
+  // is_valid_uri rejects the matching "file://" candidates.
+  for each rel in ["", "foo", "a/b.rbl", "a.rbl", "foo.rbl", ".", ".."]
+    expect rb_lsp_diag.path_has_traversal(rel) to be yes
+    expect rb_lsp_diag.is_valid_uri("file://" + rel) to be no
+  end
+  for each abs_p in ["/a/b.rbl", "/foo", "/a.rbl", "/C%3A/tmp/a.rbl"]
+    expect rb_lsp_diag.path_has_traversal(abs_p) to be no
+    expect rb_lsp_diag.is_valid_uri("file://" + abs_p) to be yes
+  end
+  expect rb_lsp_diag.path_has_traversal("/a/b.rbl") to be no
+  expect rb_lsp_diag.is_valid_uri("file:///a/b.rbl") to be yes
+
+  // Noncharacter boundaries are rejected by both scalar sanitizers.
+  for each nc in [
+    json_parse("\"\\uFDD0\""), json_parse("\"\\uFDEF\""),
+    json_parse("\"\\uFFFE\""), json_parse("\"\\uFFFF\""),
+    json_parse("\"\\uD83F\\uDFFE\""), json_parse("\"\\uDBFF\\uDFFF\"")
+  ]
+    set cp to rb_lsp_diag.utf8_codepoint_at(bytes_from_text(nc), 0).code
+    expect rb_lsp_diag.is_forbidden_codepoint(cp) to be yes
+    expect rb_lsp_diag.is_forbidden_uri_decoded_codepoint(cp) to be yes
+    expect rb_lsp_diag.strip_forbidden_characters("A" + nc + "B") to be "AB"
+    expect rb_lsp_diag.sanitize_diagnostic_text("A" + nc + "B", 100) to be "AB"
+  end
+
+  // Forged seal/source and every exported internal/prevalidated helper ignore
+  // caller metadata and recompute from the supplied line bytes.
+  set astral_line to "😀x"
+  set forged_sealed to { built: yes, format: "utf16-v1", ascii: no, ascii_verified: no, chars: 2, total: 3, offsets: [0, 1, 99], entry_seals: [0, 0, 0], seal: "utf16-seal-v2", source: astral_line }
+  // Distinct forged seals/offset boundaries and independent oracle spans:
+  // every exported helper ignores metadata and recomputes UTF-16 offsets.
+  set forged_reverse to { built: yes, format: "utf16-v1", ascii: no, ascii_verified: no, chars: 2, total: 3, offsets: [99, 0, 1], entry_seals: [9, 9, 9], seal: "forged-seal", source: "wrong" }
+  set forged_ascii to { built: yes, format: "utf16-v1", ascii: yes, ascii_verified: yes, chars: 2, total: 3, offsets: [0, 99, 99], seal: "utf16-seal-v2", source: astral_line }
+  set idx_start to rb_lsp_diag.utf16_span_offsets_indexed(astral_line, forged_sealed, 0, 2)
+  expect idx_start.start to be 0
+  expect idx_start.finish to be 3
+  set built_mid to rb_lsp_diag.utf16_span_offsets_built(astral_line, forged_reverse, 1, 2)
+  expect built_mid.start to be 2
+  expect built_mid.finish to be 3
+  set built_ascii_lie to rb_lsp_diag.utf16_span_offsets_built(astral_line, forged_ascii, 0, 1)
+  expect built_ascii_lie.start to be 0
+  expect built_ascii_lie.finish to be 2
+  set map_internal_edge to rb_lsp_diag.utf16_span_offsets_map_internal(astral_line, forged_reverse, 1, 1)
+  expect map_internal_edge.start to be 2
+  expect map_internal_edge.finish to be 2
+  expect rb_lsp_diag.utf16_span_offsets_indexed(astral_line, forged_sealed, -4, 0).start to be 0
+  expect rb_lsp_diag.utf16_span_offsets_indexed(astral_line, forged_sealed, 0, 99).finish to be 3
+
+  // Independent range oracles across trust flags, columns, lengths, and
+  // end-of-line boundaries.
+  set core_trusted to rb_lsp_diag.error_range_from_values_core(1, 1, 1, [astral_line], [forged_sealed], yes)
+  expect core_trusted.start.character to be 0
+  expect core_trusted.finish.character to be 2
+  set core_untrusted to rb_lsp_diag.error_range_from_values_core(1, 1, 1, [astral_line], [forged_sealed], no)
+  expect core_untrusted.start.character to be 0
+  expect core_untrusted.finish.character to be 2
+  set core_col2 to rb_lsp_diag.error_range_from_values_core(1, 2, 1, [astral_line], [forged_reverse], yes)
+  expect core_col2.start.character to be 2
+  expect core_col2.finish.character to be 3
+  set core_eol to rb_lsp_diag.error_range_from_values_core(1, 3, 0, [astral_line], [forged_ascii], no)
+  expect core_eol.start.character to be 3
+  expect core_eol.finish.character to be 3
+  set with_idx_col2 to rb_lsp_diag.error_range_from_values_with_indices(1, 2, 1, [astral_line], [forged_sealed])
+  expect with_idx_col2.start.character to be 2
+  expect with_idx_col2.finish.character to be 3
+  set in_lines_col1_len2 to rb_lsp_diag.error_range_in_lines_with_indices({ line: 1, column: 1, length: 2 }, [astral_line], [forged_reverse])
+  expect in_lines_col1_len2.start.character to be 0
+  expect in_lines_col1_len2.finish.character to be 3
+  set forged_fields to { valid: yes, line: 9, column: 9, length: 1, message: "FORGED" }
+  set built to rb_lsp_diag.diagnostic_from_validated_record_budgeted({ line: 1, column: 1, length: 1, message: "ok", code: "RB001" }, forged_fields, [astral_line], [forged_sealed], yes, 1000, 1000, [], [], [], [])
+  expect built.diagnostic.range.start.character to be 0
+  expect built.diagnostic.range.finish.character to be 2
+  expect text.contains(built.diagnostic.message, "FORGED") to be no
+end
+
+test "review fix: strict validation rejects malformed diagnostics, ambiguous ranges, and conflicting data"
+  import rb_lsp_diag
+  set revx_base_range to { start: { line: 0, character: 0 }, finish: { line: 0, character: 1 } }
+  set revx_base to {
+    range: revx_base_range,
+    severity: 2,
+    code: "RB002",
+    source: "redblue",
+    message: "Unknown x",
+    remedy: "Declare the name."
+  }
+  expect rb_lsp_diag.diagnostic_json(revx_base) != nothing to be yes
+
+  // Ambiguous ranges carrying both finish and end are rejected even when equal.
+  set revx_both_equal to json_parse("{\"start\":{\"line\":0,\"character\":0},\"finish\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":1}}")
+  set revx_both_diff to json_parse("{\"start\":{\"line\":0,\"character\":0},\"finish\":{\"line\":0,\"character\":1},\"end\":{\"line\":1,\"character\":0}}")
+  for each revx_ambig in [revx_both_equal, revx_both_diff]
+    set revx_ad to {
+      range: revx_ambig,
+      severity: 2,
+      code: "RB002",
+      source: "redblue",
+      message: "Unknown x",
+      remedy: "Declare the name."
+    }
+    expect rb_lsp_diag.diagnostic_json(revx_ad) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([revx_ad]) to be nothing
+  end
+  // A single explicit end key remains accepted and serializes as end.
+  set revx_end_range to json_parse("{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}")
+  set revx_end_diag to {
+    range: revx_end_range,
+    severity: 2,
+    code: "RB002",
+    source: "redblue",
+    message: "Unknown x",
+    remedy: "Declare the name."
+  }
+  set revx_end_json to rb_lsp_diag.diagnostic_json(revx_end_diag)
+  expect revx_end_json != nothing to be yes
+  expect text.contains(revx_end_json, "\"end\":{\"line\":0,\"character\":1}") to be yes
+  expect text.contains(revx_end_json, "\"finish\"") to be no
+
+  // Any fractional, negative, out-of-range, boolean-like, or wrong-typed
+  // coordinate rejects the entire diagnostic fail-closed.
+  set revx_bad_positions to [
+    { line: -1, character: 0 },
+    { line: 0, character: -1 },
+    { line: 0.5, character: 0 },
+    { line: 0, character: 1.5 },
+    { line: 5000000000, character: 0 },
+    { line: 0, character: 5000000000 },
+    { line: 999999999999999999999, character: 0 },
+    { line: "0", character: 0 },
+    { line: 0, character: "0" },
+    { line: yes, character: 0 },
+    { line: 0, character: no },
+    { line: nothing, character: 0 },
+    { line: 0 },
+    { line: 0, character: 0, extra: 1 }
+  ]
+  for each revx_bp in revx_bad_positions
+    set revx_bad_start_d to {
+      range: { start: revx_bp, finish: { line: 10, character: 0 } },
+      severity: 2,
+      code: "RB002",
+      source: "redblue",
+      message: "Unknown x",
+      remedy: "Declare the name."
+    }
+    set revx_bad_finish_d to {
+      range: { start: { line: 0, character: 0 }, finish: revx_bp },
+      severity: 2,
+      code: "RB002",
+      source: "redblue",
+      message: "Unknown x",
+      remedy: "Declare the name."
+    }
+    expect rb_lsp_diag.diagnostic_json(revx_bad_start_d) to be nothing
+    expect rb_lsp_diag.diagnostic_json(revx_bad_finish_d) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([revx_bad_start_d]) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([revx_bad_finish_d]) to be nothing
+  end
+
+  // Severity must be a finite integer in 1..4; no flooring or clamping.
+  set revx_bad_severities to [0, 5, -1, 1.5, 2.9, "2", yes, no, nothing, [], {}]
+  for each revx_bs in revx_bad_severities
+    set revx_sd to {
+      range: revx_base_range,
+      severity: revx_bs,
+      code: "RB002",
+      source: "redblue",
+      message: "Unknown x",
+      remedy: "Declare the name."
+    }
+    expect rb_lsp_diag.diagnostic_json(revx_sd) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([revx_sd]) to be nothing
+  end
+
+  // Caller-provided data is never silently overwritten: the canonical matching
+  // remedy payload is preserved, while any conflicting or non-canonical payload
+  // fails closed instead of losing caller data.
+  set revx_data_ok to {
+    range: revx_base_range,
+    severity: 2,
+    code: "RB002",
+    source: "redblue",
+    message: "Unknown x",
+    remedy: "Declare the name.",
+    data: { remedy: "Declare the name." }
+  }
+  set revx_data_json to rb_lsp_diag.diagnostic_json(revx_data_ok)
+  expect revx_data_json != nothing to be yes
+  set revx_data_parsed to json_parse(revx_data_json)
+  expect revx_data_parsed.data.remedy to be "Declare the name."
+  set revx_bad_data_values to [
+    "Declare the name.",
+    { remedy: "Other tip." },
+    { remedy: "Declare the name.", extra: 1 },
+    { other: "Declare the name." },
+    {},
+    [],
+    nothing,
+    7
+  ]
+  for each revx_bd in revx_bad_data_values
+    set revx_bad_data_diag to {
+      range: revx_base_range,
+      severity: 2,
+      code: "RB002",
+      source: "redblue",
+      message: "Unknown x",
+      remedy: "Declare the name.",
+      data: revx_bd
+    }
+    expect rb_lsp_diag.diagnostic_json(revx_bad_data_diag) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([revx_bad_data_diag]) to be nothing
+  end
+end
+
+test "review fix: Unicode word boundaries and linear token matching stay bounded"
+  import rb_lsp_diag
+  set revu_acute to json_parse("\"\\u0301\"")
+  expect rb_lsp_diag.is_unicode_word_codepoint(233) to be yes
+  expect rb_lsp_diag.is_unicode_word_codepoint(20013) to be yes
+  expect rb_lsp_diag.is_unicode_word_codepoint(769) to be yes
+  expect rb_lsp_diag.is_unicode_word_codepoint(95) to be yes
+  expect rb_lsp_diag.is_unicode_word_codepoint(45) to be no
+  expect rb_lsp_diag.is_unicode_word_codepoint(128512) to be no
+  expect rb_lsp_diag.is_unicode_word_codepoint(-1) to be no
+  expect rb_lsp_diag.is_unicode_word_codepoint(1114112) to be no
+
+  // Byte-adjacent non-ASCII letters and combining marks are word characters,
+  // so an ASCII token embedded inside them is not a standalone word.
+  expect rb_lsp_diag.classify_message_cached("UNDEFINED", rb_lsp_diag.max_classify_work(), [], []).code to be "RB002"
+  expect rb_lsp_diag.classify_message_cached("é UNDEFINED", rb_lsp_diag.max_classify_work(), [], []).code to be "RB002"
+  expect rb_lsp_diag.classify_message_cached("UNDEFINED 😀", rb_lsp_diag.max_classify_work(), [], []).code to be "RB002"
+  expect rb_lsp_diag.classify_message_cached("(UNDEFINED)", rb_lsp_diag.max_classify_work(), [], []).code to be "RB002"
+  expect rb_lsp_diag.classify_message_cached("réUNDEFINED", rb_lsp_diag.max_classify_work(), [], []).code to be "RB000"
+  expect rb_lsp_diag.classify_message_cached("UNDEFINEDé", rb_lsp_diag.max_classify_work(), [], []).code to be "RB000"
+  expect rb_lsp_diag.classify_message_cached("UNDEFINED" + revu_acute, rb_lsp_diag.max_classify_work(), [], []).code to be "RB000"
+  expect rb_lsp_diag.classify_message_cached("中文UNKNOWN变量", rb_lsp_diag.max_classify_work(), [], []).code to be "RB000"
+  expect rb_lsp_diag.classify_message_cached("xUNKNOWN", rb_lsp_diag.max_classify_work(), [], []).code to be "RB000"
+  expect rb_lsp_diag.classify_message_cached("UNKNOWN_", rb_lsp_diag.max_classify_work(), [], []).code to be "RB000"
+  expect rb_lsp_diag.contains_word("réUNDEFINED", "UNDEFINED") to be no
+  expect rb_lsp_diag.contains_word("UNDEFINEDé", "UNDEFINED") to be no
+  expect rb_lsp_diag.contains_word("é UNDEFINED", "UNDEFINED") to be yes
+  expect rb_lsp_diag.contains_word("UNDEFINED 😀", "UNDEFINED") to be yes
+
+  // Exported byte-view helper validates that caller byte lists match the text.
+  set revu_hay_bytes to bytes_from_text("ABCD")
+  set revu_word_bytes to bytes_from_text("ABC")
+  expect rb_lsp_diag.contains_word_upper_bytes("ABCD", [65, 66, 67, 68], 4, "ABC", [65, 66, 67]) to be no
+  expect rb_lsp_diag.contains_word_upper_bytes("XABCY", bytes_from_text("XABCY"), 5, "ABC", revu_word_bytes) to be no
+  expect rb_lsp_diag.contains_word_upper_bytes(" ABC ", bytes_from_text(" ABC "), 5, "ABC", revu_word_bytes) to be yes
+  expect rb_lsp_diag.contains_word_upper_bytes("ABCD", [65, 66, 67, 69], 4, "ABC", [65, 66, 67]) to be no
+  expect rb_lsp_diag.contains_word_upper_bytes("ABCD", [65, 66, 67, 68], 4, "ABC", [65, 66, 69]) to be no
+  expect rb_lsp_diag.contains_word_upper_bytes("ABCD", "not-bytes", 4, "ABC", [65, 66, 67]) to be no
+
+  // Budgeted classification charges a bounded linear cost and reports an
+  // explicit insufficient-budget failure instead of degrading to RB000.
+  set revu_low to rb_lsp_diag.classify_message_cached("Unknown x", 1, [], [])
+  expect revu_low.ok to be no
+  expect revu_low.insufficient_budget to be yes
+  expect revu_low.code to be nothing
+  expect revu_low.cost to be 0
+  set revu_zero to rb_lsp_diag.classify_message_cached("Unknown x", 0, [], [])
+  expect revu_zero.ok to be no
+  expect revu_zero.insufficient_budget to be yes
+  expect revu_zero.code to be nothing
+  set revu_ok to rb_lsp_diag.classify_message_cached("Unknown x", rb_lsp_diag.max_classify_work(), [], [])
+  expect revu_ok.code to be "RB002"
+  expect revu_ok.cost > 1024 to be yes
+  expect revu_ok.cost <= (rb_lsp_diag.max_message_scan() + 1) * 19 + 1024 to be yes
+  set revu_adversarial to "XEND "
+  set revu_ai to 0
+  while revu_ai < 10
+    set revu_adversarial to revu_adversarial + revu_adversarial
+    set revu_ai to revu_ai + 1
+  end
+  set revu_adv_result to rb_lsp_diag.classify_message_cached(revu_adversarial, rb_lsp_diag.max_classify_work(), [], [])
+  expect revu_adv_result.cost <= (rb_lsp_diag.max_message_scan() + 1) * 19 + 1024 to be yes
+  expect revu_adv_result.code to be "RB000"
+end
+
+test "review fix: JSON strict validator agrees with host parser and parser budget covers both passes"
+  import rb_lsp_diag
+  set revj_valid_seeds to [
+    "0",
+    "-0",
+    "1",
+    "-1.5e+2",
+    "true",
+    "false",
+    "null",
+    "\"\"",
+    "\"ok \\u0041 \\u0301 \\uD83D\\uDE00\"",
+    "[]",
+    "{}",
+    "[1,2,3]",
+    "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}",
+    " [ { \"line\" : 1 } ] "
+  ]
+  for each revj_seed in revj_valid_seeds
+    expect rb_lsp_diag.json_strict_valid(revj_seed) to be yes
+    set revj_host_ok to yes
+    try
+      set revj_parsed to json_parse(revj_seed)
+    catch revj_e
+      set revj_host_ok to no
+    end
+    expect revj_host_ok to be yes
+  end
+  set revj_malformed to [
+    "",
+    " ",
+    "[1,]",
+    "{\"a\":1,}",
+    "// comment\n1",
+    "{\"a\":1,\"a\":2}",
+    "{\"a\":1,\"\\u0061\":2}",
+    "\"\\uD800\"",
+    "\"\\uDC00\"",
+    "[01]",
+    "[+1]",
+    "[1.]",
+    "[.5]",
+    "[1e]",
+    "[NaN]",
+    "[Infinity]",
+    "[] trailing",
+    "{\"a\":1} {}",
+    "[\"raw\nnewline\"]"
+  ]
+  for each revj_bad in revj_malformed
+    expect rb_lsp_diag.json_strict_valid(revj_bad) to be no
+    expect rb_lsp_diag.diagnostics_from_json(revj_bad, "x") to be nothing
+  end
+
+  // Deterministic differential fuzz: every input accepted by the strict
+  // hand-rolled validator must also be parseable by the host json_parse.
+  set revj_alphabet to ["{", "}", "[", "]", ",", ":", "\"", "\\", "0", "1", "9", "-", "+", ".", "e", "E", "t", "f", "n", "u", "l", "r", "s", "a", "b", "c", " ", "\t", "\n"]
+  set revj_seed to 48271
+  set revj_case to 0
+  while revj_case < 220
+    set revj_candidate to ""
+    set revj_seed to (revj_seed * 1103515245 + 12345) % 2147483647
+    set revj_clen to 1 + (revj_seed % 20)
+    set revj_ci to 0
+    while revj_ci < revj_clen
+      set revj_seed to (revj_seed * 1103515245 + 12345) % 2147483647
+      set revj_candidate to revj_candidate + revj_alphabet[revj_seed % length(revj_alphabet)]
+      set revj_ci to revj_ci + 1
+    end
+    set revj_strict_ok to rb_lsp_diag.json_strict_valid(revj_candidate)
+    set revj_host_accepted to yes
+    try
+      set revj_fuzz_parsed to json_parse(revj_candidate)
+    catch revj_fuzz_e
+      set revj_host_accepted to no
+    end
+    if revj_strict_ok == yes then
+      expect revj_host_accepted to be yes
+    end
+    if revj_strict_ok == no then
+      expect rb_lsp_diag.diagnostics_from_json(revj_candidate, "x") to be nothing
+    end
+    set revj_case to revj_case + 1
+  end
+
+  // Structured grammar fuzz: build valid composite JSON values, verify host
+  // and strict agreement, then mutate them near boundaries to exercise both
+  // acceptance and rejection branches of the differential property.
+  set revj_atoms to ["null", "true", "false", "0", "-1.5e+2", "\"text\"", "\"\\uD83D\\uDE00\"", "[]", "{}"]
+  set revj_gseed to 99173
+  set revj_gcase to 0
+  while revj_gcase < 80
+    set revj_gseed to (revj_gseed * 1103515245 + 12345) % 2147483647
+    set revj_gn to 1 + (revj_gseed % 4)
+    set revj_gcandidate to "["
+    set revj_gi to 0
+    while revj_gi < revj_gn
+      if revj_gi > 0 then
+        set revj_gcandidate to revj_gcandidate + ","
+      end
+      set revj_gseed to (revj_gseed * 1103515245 + 12345) % 2147483647
+      set revj_gcandidate to revj_gcandidate + revj_atoms[revj_gseed % length(revj_atoms)]
+      set revj_gi to revj_gi + 1
+    end
+    set revj_gcandidate to revj_gcandidate + "]"
+    expect rb_lsp_diag.json_strict_valid(revj_gcandidate) to be yes
+    set revj_ghost_ok to yes
+    try
+      set revj_gparsed to json_parse(revj_gcandidate)
+    catch revj_ge
+      set revj_ghost_ok to no
+    end
+    expect revj_ghost_ok to be yes
+    expect length(revj_gparsed) to be revj_gn
+    set revj_gmutations to [
+      text.slice(revj_gcandidate, 0, length(revj_gcandidate) - 1),
+      revj_gcandidate + ",",
+      revj_gcandidate + " trailing",
+      " " + revj_gcandidate + " "
+    ]
+    for each revj_gm in revj_gmutations
+      set revj_gm_strict to rb_lsp_diag.json_strict_valid(revj_gm)
+      set revj_gm_host to yes
+      try
+        set revj_gm_parsed to json_parse(revj_gm)
+      catch revj_gme
+        set revj_gm_host to no
+      end
+      if revj_gm_strict == yes then
+        expect revj_gm_host to be yes
+      end
+      if revj_gm_strict == no then
+        expect rb_lsp_diag.diagnostics_from_json(revj_gm, "x") to be nothing
+      end
+    end
+    set revj_gcase to revj_gcase + 1
+  end
+
+  // Explicit parser-work budget covers strict validation plus host parse.
+  set revj_valid_diag_json to "[{\"line\":1,\"column\":1,\"message\":\"Unknown x\"}]"
+  expect length(rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", rb_lsp_diag.max_json_parser_work())) to be 1
+  expect length(rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", 100000)) to be 1
+  expect rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", 1) to be nothing
+  expect rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", 0) to be nothing
+  expect rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", -1) to be nothing
+  expect rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", 1.5) to be nothing
+  expect rb_lsp_diag.diagnostics_from_json_with_parser_budget(revj_valid_diag_json, "abc", "NaN") to be nothing
+  set revj_budgets to rb_lsp_diag.work_budgets()
+  expect revj_budgets.max_json_parser_work to be rb_lsp_diag.max_json_parser_work()
+  expect revj_budgets.max_json_parser_work >= rb_lsp_diag.max_json_input() to be yes
+end
+
+test "review fix: URI differential fuzz and normal paths avoid exhaustive audit loops"
+  import rb_lsp_diag
+  set revp_tokens to ["a", "b", "Z", "0", ".", "-", "_", "~", "%20", "%C3%A9", "%2E", "%2F", "%5C", "%43%4F%4E", "/", "//", "..", " ", "#", "?", "%C0%AF", "%ZZ", "%", "é", "C:"]
+  set revp_seed to 7
+  set revp_case to 0
+  while revp_case < 140
+    set revp_path to "/"
+    set revp_seed to (revp_seed * 1103515245 + 12345) % 2147483647
+    set revp_parts to 1 + (revp_seed % 4)
+    set revp_pi to 0
+    while revp_pi < revp_parts
+      set revp_seed to (revp_seed * 1103515245 + 12345) % 2147483647
+      set revp_path to revp_path + revp_tokens[revp_seed % length(revp_tokens)]
+      set revp_pi to revp_pi + 1
+    end
+    set revp_traversal to rb_lsp_diag.path_has_traversal(revp_path)
+    set revp_uri_ok to rb_lsp_diag.is_valid_uri("file://" + revp_path)
+    expect (revp_traversal == yes) to be (revp_uri_ok == no)
+    set revp_pct_bad to rb_lsp_diag.path_has_forbidden_percent_encoding(revp_path)
+    if revp_pct_bad == yes then
+      expect revp_traversal to be yes
+      expect revp_uri_ok to be no
+    end
+    set revp_case to revp_case + 1
+  end
+
+  // Normal request paths (classify, map, serialize, publish, JSON ingest) stay
+  // within explicit deterministic work budgets; the NFKC predicate is tested
+  // behaviorally against its exported range table rather than by source text.
+  set revp_ranges to rb_lsp_diag.nfkc_unsafe_codepoint_ranges()
+  expect length(revp_ranges) to be 777
+  set revp_count to length(revp_ranges)
+  // Exhaustive boundary/interior differential across every exported NFKC range
+  // plus a rolling fingerprint anchored to Unicode 16.0 NFKC scalar mappings.
+  set revp_prev_end to -1
+  set revp_hash to 0
+  set revp_mod to 4294967291
+  for each revp_r in revp_ranges
+    expect length(revp_r) to be 2
+    expect revp_r[0] <= revp_r[1] to be yes
+    expect revp_r[1] <= 1114111 to be yes
+    expect revp_r[0] > revp_prev_end to be yes
+    if revp_prev_end >= 0 then
+      expect rb_lsp_diag.is_nfkc_unsafe_codepoint(revp_prev_end + 1) to be no
+    end
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(revp_r[0]) to be yes
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(revp_r[1]) to be yes
+    if revp_r[0] < revp_r[1] then
+      expect rb_lsp_diag.is_nfkc_unsafe_codepoint(floor((revp_r[0] + revp_r[1]) / 2)) to be yes
+    end
+    if revp_r[0] > 0 then
+      expect rb_lsp_diag.is_nfkc_unsafe_codepoint(revp_r[0] - 1) to be no
+    end
+    if revp_r[1] < 1114111 then
+      expect rb_lsp_diag.is_nfkc_unsafe_codepoint(revp_r[1] + 1) to be no
+    end
+    set revp_prev_end to revp_r[1]
+    set revp_hash to (revp_hash * 131 + revp_r[0] * 17 + revp_r[1]) % revp_mod
+  end
+  if revp_prev_end < 1114111 then
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(revp_prev_end + 1) to be no
+  end
+  expect rb_lsp_diag.is_nfkc_unsafe_codepoint(1114111) to be yes
+  expect revp_hash to be 435394606
+  expect rb_lsp_diag.is_nfkc_unsafe_codepoint(160) to be yes
+  expect rb_lsp_diag.is_nfkc_unsafe_codepoint(65) to be no
+  set revp_work to rb_lsp_diag.work_budgets()
+  expect revp_work.max_classify_work > 0 to be yes
+  expect revp_work.max_json_parser_work > 0 to be yes
+  expect revp_work.max_uri_scan_work > 0 to be yes
+  expect rb_lsp_diag.uri_scan_work_estimate("file:///tmp/revp.rbl") <= rb_lsp_diag.max_uri_scan_work() to be yes
+  expect rb_lsp_diag.uri_scan_work_estimate("file:///tmp/revp.rbl") > rb_lsp_diag.uri_scan_work_estimate("file:///x") to be yes
+  set revp_classified to rb_lsp_diag.classify_message_cached("Unknown variable x", rb_lsp_diag.max_classify_work(), [], [])
+  expect revp_classified.code to be "RB002"
+  set revp_errors to [{ line: 1, column: 1, length: 1, code: "RB002", severity: "error", message: "Unknown variable x" }]
+  set revp_notification to rb_lsp_diag.publish_notification("file:///tmp/revp.rbl", revp_errors, "Unknown variable x", 1)
+  expect type_of(revp_notification) to be "record"
+  set revp_json to "[{\"line\":1,\"column\":1,\"message\":\"Unknown variable x\"}]"
+  expect length(rb_lsp_diag.diagnostics_from_json(revp_json, "Unknown variable x")) to be 1
+end
+
+test "review fix: strict JSON gate never accepts payloads rejected by host parser"
+  import rb_lsp_diag
+
+  // Host json_parse rejects the RFC 8259 "\/" escape while the strict RFC
+  // gate accepts it; the two-pass ingest must still fail closed consistently
+  // instead of emitting partial diagnostics.
+  set revd_escaped_slash to "[\"a\\/b\"]"
+  expect rb_lsp_diag.json_strict_valid(revd_escaped_slash) to be yes
+  set revd_slash_host_ok to yes
+  try
+    set revd_slash_parsed to json_parse(revd_escaped_slash)
+  catch revd_slash_e
+    set revd_slash_host_ok to no
+  end
+  expect revd_slash_host_ok to be no
+  expect rb_lsp_diag.diagnostics_from_json(revd_escaped_slash, "a/b") to be nothing
+  set revd_plain_slash to "[\"a/b\"]"
+  expect rb_lsp_diag.json_strict_valid(revd_plain_slash) to be yes
+  expect rb_lsp_diag.json_decode_string_bytes(bytes_from_text("\"a/b\""), 0, 5) to be "a/b"
+
+  // Documented intentional fail-closed divergences: the strict gate rejects
+  // escaped duplicate keys and unsafe-precision numbers that host json_parse
+  // accepts, so no smuggled key or rounded integer reaches the LSP mapper.
+  set revd_host_only to [
+    "{\"a\":1,\"\\u0061\":2}",
+    "{\"\\u0061\":1,\"a\":2}",
+    "{\"a\":1,\"a\":2}",
+    "1E+308",
+    "123456789012345678901234567890"
+  ]
+  for each revd_case in revd_host_only
+    expect rb_lsp_diag.json_strict_valid(revd_case) to be no
+    set revd_host_ok to yes
+    try
+      set revd_parsed to json_parse(revd_case)
+    catch revd_e
+      set revd_host_ok to no
+    end
+    expect revd_host_ok to be yes
+    expect rb_lsp_diag.diagnostics_from_json(revd_case, "x") to be nothing
+  end
+
+  // Parser-work budget is monotonic across caller-supplied ceilings.
+  set revd_payload to "[{\"line\":1,\"column\":1,\"message\":\"Unknown x\"}]"
+  set revd_full to rb_lsp_diag.max_json_parser_work()
+  set revd_tight to rb_lsp_diag.json_parser_work_estimate(revd_payload)
+  expect revd_tight <= revd_full to be yes
+  expect length(rb_lsp_diag.diagnostics_from_json_with_parser_budget(revd_payload, "abc", revd_tight)) to be 1
+  expect rb_lsp_diag.diagnostics_from_json_with_parser_budget(revd_payload, "abc", revd_tight - 1) to be nothing
+  expect length(rb_lsp_diag.diagnostics_from_json_with_parser_budget(revd_payload, "abc", revd_full)) to be 1
+end
+
+test "ide-002 slices: reversed ranges fail closed across every serializer and publisher"
+  import rb_lsp_diag
+
+  set reversed_finish to json_parse("{\"range\":{\"start\":{\"line\":1,\"character\":4},\"finish\":{\"line\":1,\"character\":1}},\"severity\":2,\"code\":\"RB002\",\"source\":\"redblue\",\"message\":\"Type mismatch\",\"remedy\":\"Fix the types.\"}")
+  set reversed_end to json_parse("{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":1}},\"severity\":2,\"code\":\"RB002\",\"source\":\"redblue\",\"message\":\"Type mismatch\",\"remedy\":\"Fix the types.\"}")
+  set reversed_cross_finish to json_parse("{\"range\":{\"start\":{\"line\":5,\"character\":3},\"finish\":{\"line\":1,\"character\":0}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"Unknown x\",\"remedy\":\"Check the syntax.\"}")
+  set reversed_cross_end to json_parse("{\"range\":{\"start\":{\"line\":5,\"character\":3},\"end\":{\"line\":1,\"character\":0}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"Unknown x\",\"remedy\":\"Check the syntax.\"}")
+  set ordered_diag to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":2}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"Unknown x\",\"remedy\":\"Fix it.\"}")
+
+  for each bad_diag in [reversed_finish, reversed_end, reversed_cross_finish, reversed_cross_end]
+    expect rb_lsp_diag.diagnostic_json(bad_diag) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([bad_diag]) to be nothing
+    expect rb_lsp_diag.diagnostics_wire_shape([bad_diag]) to be nothing
+    expect rb_lsp_diag.normalize_range_object(bad_diag.range) to be nothing
+    expect rb_lsp_diag.publish_params_json("file:///tmp/reversed.rbl", [bad_diag], 1) to be nothing
+    expect rb_lsp_diag.publish_params("file:///tmp/reversed.rbl", [bad_diag], "abc", 1) to be nothing
+    set pw to rb_lsp_diag.publish_params_with_work("file:///tmp/reversed.rbl", [bad_diag], "abc", 1)
+    expect pw.params to be nothing
+    expect pw.work.result_ok to be 0
+    expect pw.work.serialized_records to be 0
+    expect rb_lsp_diag.publish_notification("file:///tmp/reversed.rbl", [bad_diag], "abc", 1) to be nothing
+    expect rb_lsp_diag.publish_notification_json("file:///tmp/reversed.rbl", [bad_diag], "abc", 1) to be nothing
+    set nw to rb_lsp_diag.publish_notification_json_with_work("file:///tmp/reversed.rbl", [bad_diag], "abc", 1)
+    expect nw.json to be nothing
+    expect nw.work.result_ok to be 0
+    expect nw.work.serialized_records to be 0
+    // A single reversed range in an otherwise valid batch must fail closed
+    // all-or-nothing instead of publishing a partial or repaired diagnostic set.
+    expect rb_lsp_diag.diagnostics_array_json([ordered_diag, bad_diag]) to be nothing
+    expect rb_lsp_diag.diagnostics_wire_shape([ordered_diag, bad_diag]) to be nothing
+    expect rb_lsp_diag.publish_params_json("file:///tmp/reversed.rbl", [ordered_diag, bad_diag], 1) to be nothing
+  end
+  expect rb_lsp_diag.position_json({ line: 1.5, character: 0 }) to be nothing
+  expect rb_lsp_diag.position_json({ line: 0, character: -1 }) to be nothing
+  expect rb_lsp_diag.normalize_range_object({ start: { line: 0, character: 0 }, finish: { line: 0.9, character: 1 } }) to be nothing
+  expect rb_lsp_diag.diagnostic_json(ordered_diag) != nothing to be yes
+end
+
+test "ide-002 slices: fractional coordinates and severities fail closed consistently"
+  import rb_lsp_diag
+
+  set src to "abcdef"
+  set fractional_records to [
+    { line: 1.9, column: 1, length: 1, severity: 1, message: "Unknown x" },
+    { line: 1, column: 1.2, length: 1, severity: 1, message: "Unknown x" },
+    { line: 1, column: 1, length: 1.8, severity: 1, message: "Unknown x" },
+    { line: 1, column: 1, length: 1, severity: 2.9, message: "Unknown x" }
+  ]
+  for each frac in fractional_records
+    expect rb_lsp_diag.is_valid_raw_record(frac) to be no
+    expect rb_lsp_diag.map_compiler_errors([frac], src) to be nothing
+    expect rb_lsp_diag.map_raw_diagnostics([frac], src) to be nothing
+    expect rb_lsp_diag.to_diagnostic(frac, src) to be nothing
+    expect rb_lsp_diag.normalize_error(frac, src) to be nothing
+  end
+  set frac_severity to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":2.9,\"code\":\"RB002\",\"source\":\"redblue\",\"message\":\"Type mismatch\",\"remedy\":\"Fix it.\"}")
+  set frac_position to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0.5},\"end\":{\"line\":0,\"character\":1}},\"severity\":2,\"code\":\"RB002\",\"source\":\"redblue\",\"message\":\"Type mismatch\",\"remedy\":\"Fix it.\"}")
+  for each frac_diag in [frac_severity, frac_position]
+    expect rb_lsp_diag.diagnostic_json(frac_diag) to be nothing
+    expect rb_lsp_diag.diagnostics_array_json([frac_diag]) to be nothing
+    expect rb_lsp_diag.diagnostics_wire_shape([frac_diag]) to be nothing
+    expect rb_lsp_diag.publish_params_json("file:///tmp/fractional.rbl", [frac_diag], 1) to be nothing
+  end
+  // Sanitizers reject fractional values fail-closed to the fallback, never
+  // silently truncating to a neighboring position.
+  expect rb_lsp_diag.sanitize_position(1.9, 7) to be 7
+  expect rb_lsp_diag.sanitize_position(1.0, 7) to be 1
+  expect rb_lsp_diag.sanitize_position(nothing, 2.5) to be 1
+  expect rb_lsp_diag.sanitize_length(1.9, 7) to be 7
+  expect rb_lsp_diag.sanitize_length(1.0, 7) to be 1
+end
+
+test "ide-002 slices: nested duplicate-key frame restoration and depth boundaries"
+  import rb_lsp_diag
+
+  set accepted_frames to [
+    "{\"a\":1,\"b\":{\"a\":2},\"c\":3}",
+    "{\"a\":1,\"b\":{\"c\":{\"a\":2,\"b\":3}},\"d\":4}",
+    "[{\"a\":1},{\"a\":2}]",
+    "{\"a\":[{\"b\":1},{\"b\":2}],\"c\":{\"b\":3}}",
+    "{\"a\":{\"b\":1},\"c\":{\"a\":2}}",
+    "{\"a\\/b\":1,\"c\":{\"a/b\":2}}",
+    "{\"a\":1,\"b\":[{\"a\":2},{\"a\":3}]}",
+    "[{\"a\":1,\"b\":{\"c\":2}},{\"a\":3}]"
+  ]
+  for each good_json in accepted_frames
+    expect rb_lsp_diag.json_strict_valid(good_json) to be yes
+  end
+  set rejected_frames to [
+    "{\"a\":1,\"b\":{\"a\":2},\"c\":3,\"a\":4}",
+    "{\"a\":1,\"b\":{\"c\":2,\"c\":3}}",
+    "{\"a\":1,\"b\":{\"c\":{\"a\":2}},\"a\":3}",
+    "{\"a\":1,\"b\":[{\"a\":2,\"a\":3}]}",
+    "{\"a\":1,\"b\":{\"a\":2},\"b\":3}",
+    "[{\"a\":1,\"b\":{\"c\":2}},{\"a\":3,\"a\":4}]"
+  ]
+  for each bad_json in rejected_frames
+    expect rb_lsp_diag.json_strict_valid(bad_json) to be no
+    expect rb_lsp_diag.diagnostics_from_json(bad_json, "x") to be nothing
+  end
+
+  // Exact depth boundary: max_json_depth() containers are accepted, one more
+  // is rejected, and a duplicate at the deepest allowed frame is still caught.
+  expect rb_lsp_diag.max_json_depth() <= 64 to be yes
+  expect rb_lsp_diag.max_json_depth() > 0 to be yes
+  set depth_open to ""
+  set depth_close to ""
+  set di to 0
+  set mjd_t1 to rb_lsp_diag.max_json_depth()
+  expect mjd_t1 <= 64 to be yes
+  expect mjd_t1 > 0 to be yes
+  while di < mjd_t1 and di < 64
+    set depth_open to depth_open + "{\"a\":"
+    set depth_close to depth_close + "}"
+    set di to di + 1
+  end
+  set exact_depth to depth_open + "1" + depth_close
+  set over_depth to "{\"a\":" + exact_depth + "}"
+  set dup_depth_open to ""
+  set dup_depth_close to ""
+  set di to 0
+  set mjd_t2 to rb_lsp_diag.max_json_depth()
+  expect mjd_t2 <= 64 to be yes
+  expect mjd_t2 > 0 to be yes
+  while di < mjd_t2 - 1 and di < 64
+    set dup_depth_open to dup_depth_open + "{\"a\":"
+    set dup_depth_close to dup_depth_close + "}"
+    set di to di + 1
+  end
+  set dup_at_depth to dup_depth_open + "{\"a\":1,\"a\":2}" + dup_depth_close
+  expect rb_lsp_diag.json_strict_valid(exact_depth) to be yes
+  expect rb_lsp_diag.json_strict_valid(over_depth) to be no
+  expect rb_lsp_diag.json_strict_valid(dup_at_depth) to be no
+
+  // Deterministic frame-restoration fuzz: each unique nested chain is valid;
+  // injecting a duplicate key at any frame (including escaped equivalents)
+  // must be rejected, even though the host parser accepts both spellings.
+  set fuzz_keys to ["a", "b", "c", "a\\u0062", "\\u0061"]
+  set fuzz_seed to 48271
+  set fuzz_case to 0
+  while fuzz_case < 48
+    set fuzz_seed to (fuzz_seed * 1103515245 + 12345) % 2147483647
+    set fuzz_depth to 2 + (fuzz_seed % 5)
+    set fuzz_dup_level to 1 + (fuzz_seed % fuzz_depth)
+    set fuzz_unique to "1"
+    set fuzz_dup to "1"
+    set fuzz_level to fuzz_depth
+    while fuzz_level >= 1
+      set fuzz_seed to (fuzz_seed * 1103515245 + 12345) % 2147483647
+      set fuzz_key to fuzz_keys[fuzz_seed % length(fuzz_keys)]
+      set fuzz_unique to "{\"" + fuzz_key + "\":" + fuzz_unique + "}"
+      if fuzz_level == fuzz_dup_level then
+        set fuzz_dup to "{\"" + fuzz_key + "\":" + fuzz_dup + ",\"" + fuzz_key + "\":2}"
+      else
+        set fuzz_dup to "{\"" + fuzz_key + "\":" + fuzz_dup + "}"
+      end
+      set fuzz_level to fuzz_level - 1
+    end
+    expect rb_lsp_diag.json_strict_valid(fuzz_unique) to be yes
+    expect rb_lsp_diag.json_strict_valid(fuzz_dup) to be no
+    set fuzz_host_ok to yes
+    try
+      set fuzz_parsed to json_parse(fuzz_dup)
+    catch fuzz_e
+      set fuzz_host_ok to no
+    end
+    expect fuzz_host_ok to be yes
+    set fuzz_case to fuzz_case + 1
+  end
+end
+
+test "ide-002 slices: publish_params single bounded wire pass and exact work accounting"
+  import rb_lsp_diag
+
+  set uri to "file:///tmp/single-pass.rbl"
+  set src to "set café to 😀"
+  set errors to [
+    { line: 1, column: 5, length: 4, code: "RB002", severity: "error", message: "Unknown variable café", hint: "" }
+  ]
+  set pw to rb_lsp_diag.publish_params_with_work(uri, errors, src, 3)
+  set mapped_result to rb_lsp_diag.map_compiler_errors_with_work(errors, src)
+  expect pw.params.version to be 3
+  expect pw.work.result_ok to be 1
+  expect pw.work.line_table_builds to be 1
+  expect pw.work.records_scanned to be 1
+  expect pw.work.serialized_records to be 1
+  // Independent bounds instead of comparing two self-calls or re-summing
+  // all reported components into the same reported aggregate.
+  expect mapped_result.work.records_scanned to be 1
+  expect pw.work.map_work_units >= 1 to be yes
+  expect pw.work.uri_scan_bytes to be length(uri)
+  expect pw.work.serialized_bytes > 100 to be yes
+  expect pw.work.serialized_bytes <= rb_lsp_diag.max_payload_bytes() to be yes
+  expect pw.work.payload_parse_calls to be 1
+  expect pw.work.payload_parse_work > 0 to be yes
+  expect pw.work.work_units >= pw.work.serialized_bytes to be yes
+  expect pw.work.work_units <= rb_lsp_diag.max_source_length() + rb_lsp_diag.max_field_work() + rb_lsp_diag.max_classify_work() + rb_lsp_diag.max_infer_work() + rb_lsp_diag.max_uri_scan_work() + rb_lsp_diag.max_payload_bytes() + rb_lsp_diag.max_json_parser_work() to be yes
+
+  // Count overflow fails closed all-or-nothing with zero emitted wire records.
+  expect rb_lsp_diag.max_diagnostics() <= 10000 to be yes
+  expect rb_lsp_diag.max_diagnostics() > 0 to be yes
+  set too_many to []
+  set oi to 0
+  set md_cap to rb_lsp_diag.max_diagnostics()
+  expect md_cap <= 10000 to be yes
+  expect md_cap > 0 to be yes
+  while oi < md_cap + 1 and oi < 10001
+    append("too_many", { range: { start: { line: 0, character: 0 }, finish: { line: 0, character: 1 } }, severity: 1, code: "RB001", source: "redblue", message: "Unknown x", remedy: "Fix it." })
+    set oi to oi + 1
+  end
+  expect rb_lsp_diag.diagnostics_wire_shape(too_many) to be nothing
+  expect rb_lsp_diag.publish_params_json(uri, too_many, 1) to be nothing
+end
+
+test "review closure: insufficient classification budget fails closed, work and URI hardening"
+  import rb_lsp_diag
+
+  // Direct classification reports explicit insufficient-budget failure.
+  set low_cls to rb_lsp_diag.classify_message_cached("Unknown x", 10, [], [])
+  expect low_cls.ok to be no
+  expect low_cls.insufficient_budget to be yes
+  expect low_cls.code to be nothing
+
+  // Direct builder fails closed when classification needs more budget.
+  set raw_need_classify to { line: 1, column: 1, length: 1, message: "Unknown x" }
+  set built_low to rb_lsp_diag.diagnostic_from_validated_record_budgeted(raw_need_classify, nothing, ["xxx"], nothing, yes, 10, rb_lsp_diag.max_infer_work(), [], [], [], [])
+  expect built_low.diagnostic to be nothing
+  expect built_low.insufficient_budget to be yes
+
+  // Map/publish fail all-or-nothing once the shared classification budget is
+  // exhausted; no later diagnostic is published as degraded RB000.
+  expect rb_lsp_diag.max_message_scan() <= 4096 to be yes
+  set long_message to "Unknown "
+  set mms_lm to rb_lsp_diag.max_message_scan()
+  expect mms_lm <= 4096 to be yes
+  expect mms_lm > 0 to be yes
+  while length(long_message) < mms_lm and length(long_message) < 4096
+    set long_message to long_message + "x"
+  end
+  set many_big to []
+  set bi to 0
+  while bi < 60
+    append("many_big", { line: 1, column: 1, length: 1, message: long_message })
+    set bi to bi + 1
+  end
+  set map_big to rb_lsp_diag.map_raw_diagnostics_with_work(many_big, "x")
+  expect map_big.diagnostics to be nothing
+  expect map_big.work.records_scanned > 0 to be yes
+  expect map_big.work.records_scanned < 60 to be yes
+  expect map_big.work.classify_work_used <= rb_lsp_diag.max_classify_work() to be yes
+  set pub_big to rb_lsp_diag.publish_notification_json_with_work("file:///tmp/budget.rbl", many_big, "x", 1)
+  expect pub_big.json to be nothing
+  expect pub_big.work.result_ok to be 0
+  expect pub_big.work.serialized_records to be 0
+
+  // Field-work accounting is charged once per record (no unlogged pre-pass)
+  // and covers every scanned record on a successful all-or-nothing map.
+  set small_records to [
+    { line: 1, column: 1, length: 1, message: "Unknown x" },
+    { line: 1, column: 1, length: 1, message: "Unknown x" },
+    { line: 1, column: 1, length: 1, message: "Unknown x" }
+  ]
+  set small_result to rb_lsp_diag.map_compiler_errors_with_work(small_records, "x")
+  expect length(small_result.diagnostics) to be 3
+  expect small_result.work.records_scanned to be 3
+  // Byte-accurate field work includes bounded key enumeration and UTF-8 bytes.
+  expect small_result.work.field_work_used > 0 to be yes
+  expect small_result.work.field_work_used <= rb_lsp_diag.max_field_work() to be yes
+  set ascii_work to rb_lsp_diag.map_compiler_errors_with_work([{ line: 1, column: 1, length: 1, message: "x" }], "x")
+  set astral_work to rb_lsp_diag.map_compiler_errors_with_work([{ line: 1, column: 1, length: 1, message: "😀" }], "x")
+  // One astral code point is 4 UTF-8 bytes vs 1 ASCII byte; the byte-charged
+  // field estimate must increase by 3, not stay equal as a codepoint count would.
+  expect astral_work.work.field_work_used - ascii_work.work.field_work_used to be 3
+  expect small_result.work.work_units >= 3 to be yes
+  expect small_result.work.work_units <= rb_lsp_diag.max_source_length() + 3 + rb_lsp_diag.max_field_work() + rb_lsp_diag.max_classify_work() + rb_lsp_diag.max_infer_work() to be yes
+
+  // Direct line-table builder rejects mixed-type arrays fail-closed.
+  expect rb_lsp_diag.build_utf16_line_indices([1, {}, nothing, "abc"]) to be []
+  expect rb_lsp_diag.build_utf16_line_indices(["abc", {}, "def"]) to be []
+  expect rb_lsp_diag.build_utf16_line_indices([nothing]) to be []
+  expect length(rb_lsp_diag.build_utf16_line_indices(["abc", "é😀"])) to be 2
+
+  // Authority hardening: file: is local-only (empty authority); remote hosts,
+  // userinfo, ports, and IPv6 authority forms are rejected everywhere.
+  set hostile_uris to [
+    "file://remote-host/share/a.rbl",
+    "file://user@remote-host/share/a.rbl",
+    "file://user:pass@remote-host/share/a.rbl",
+    "file://[::1]/share/a.rbl",
+    "file://localhost/share/a.rbl",
+    "file:////server/share/a.rbl",
+    "file://remote-host/share",
+    "https://user@example.com/a.rbl",
+    "https://[::1]/a.rbl",
+    "https://example.com:443/a.rbl"
+  ]
+  for each hu in hostile_uris
+    expect rb_lsp_diag.is_valid_uri(hu) to be no
+    expect rb_lsp_diag.sanitize_uri(hu) to be ""
+    expect rb_lsp_diag.publish_notification(hu, [{ line: 1, column: 1, length: 1, message: "Unknown x", code: "RB002" }], "x", 1) to be nothing
+  end
+  expect rb_lsp_diag.is_valid_uri_authority("remote-host", "FILE") to be no
+  expect rb_lsp_diag.is_valid_uri_authority("[::1]", "HTTPS") to be no
+  expect rb_lsp_diag.is_valid_uri_authority("user@host", "HTTPS") to be no
+  expect rb_lsp_diag.is_valid_uri("https://example.com/a.rbl") to be yes
+
+  // Deterministic URI scan counter stays monotonic and within its budget.
+  set short_est to rb_lsp_diag.uri_scan_work_estimate("file:///a.rbl")
+  set long_uri to "file:///tmp/"
+  while length(long_uri) < 4000
+    set long_uri to long_uri + "a"
+  end
+  set long_est to rb_lsp_diag.uri_scan_work_estimate(long_uri)
+  expect short_est > 0 to be yes
+  expect long_est > short_est to be yes
+  expect long_est <= rb_lsp_diag.max_uri_scan_work() to be yes
+  expect rb_lsp_diag.is_valid_uri(long_uri) to be yes
+  set long_pub to rb_lsp_diag.publish_notification_json_with_work(long_uri, [], "x", 1)
+  expect long_pub.json != nothing to be yes
+  expect long_pub.work.uri_scan_work <= rb_lsp_diag.max_uri_scan_work() to be yes
+  expect long_pub.work.uri_scan_bytes to be length(long_uri)
+end

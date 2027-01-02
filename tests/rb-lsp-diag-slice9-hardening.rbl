@@ -1,0 +1,132 @@
+// ide-002 slice 9 hardening: conflicting range aliases, adversarial data,
+// and fail-closed contract confirmations.
+
+test "ide-002 slice9: range normalization rejects conflicting or ambiguous endpoint aliases"
+  import rb_lsp_diag
+
+  // Both finish and end present (even if equal) must fail closed.
+  set both_equal to json_parse("{\"start\":{\"line\":0,\"character\":0},\"finish\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":1}}")
+  expect rb_lsp_diag.normalize_range_object(both_equal) to be nothing
+  set both_conflict to json_parse("{\"start\":{\"line\":0,\"character\":0},\"finish\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":9}}")
+  expect rb_lsp_diag.normalize_range_object(both_conflict) to be nothing
+
+  set diag_both to {
+    range: both_equal,
+    severity: 1,
+    code: "RB001",
+    source: "redblue",
+    message: "ok",
+    remedy: "fix"
+  }
+  expect rb_lsp_diag.normalize_diagnostic_strict(diag_both) to be nothing
+  expect rb_lsp_diag.diagnostic_json(diag_both) to be nothing
+  expect rb_lsp_diag.publish_params_json("file:///tmp/a.rbl", [diag_both], 1) to be nothing
+
+  // Canonical wire-only end is accepted.
+  set only_end to json_parse("{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}")
+  expect rb_lsp_diag.normalize_range_object(only_end) != nothing to be yes
+  // Internal finish alias is accepted.
+  set only_finish to { start: { line: 0, character: 0 }, finish: { line: 0, character: 1 } }
+  expect rb_lsp_diag.normalize_range_object(only_finish) != nothing to be yes
+  // Missing both endpoints fails.
+  set missing_end to json_parse("{\"start\":{\"line\":0,\"character\":0}}")
+  expect rb_lsp_diag.normalize_range_object(missing_end) to be nothing
+  // Extra key fails closed.
+  set extra_key to json_parse("{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1},\"extra\":1}")
+  expect rb_lsp_diag.normalize_range_object(extra_key) to be nothing
+end
+
+test "ide-002 slice9: diagnostic data field is bounded and fail-closed on adversarial shapes"
+  import rb_lsp_diag
+
+  set base to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\"}")
+  expect rb_lsp_diag.normalize_diagnostic_strict(base) != nothing to be yes
+
+  // Canonical matching remedy data is accepted.
+  set ok_data to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\",\"data\":{\"remedy\":\"fix\"}}")
+  expect rb_lsp_diag.normalize_diagnostic_strict(ok_data) != nothing to be yes
+  expect rb_lsp_diag.diagnostic_json(ok_data) != nothing to be yes
+
+  // Mismatched remedy data fails closed (no silent drop).
+  set bad_match to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\",\"data\":{\"remedy\":\"other\"}}")
+  expect rb_lsp_diag.normalize_diagnostic_strict(bad_match) to be nothing
+  expect rb_lsp_diag.diagnostic_json(bad_match) to be nothing
+
+  // Extra/alias keys in data fail closed.
+  set extra_data to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\",\"data\":{\"remedy\":\"fix\",\"x\":1}}")
+  expect rb_lsp_diag.normalize_diagnostic_strict(extra_data) to be nothing
+
+  // Wrong type data fails closed.
+  set wrong_types to ["[]", "\"fix\"", "1", "true", "null"]
+  for each wt in wrong_types
+    set bad_data to json_parse("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\",\"data\":" + wt + "}")
+    expect rb_lsp_diag.normalize_diagnostic_strict(bad_data) to be nothing
+    expect rb_lsp_diag.diagnostic_json(bad_data) to be nothing
+  end
+
+  // Deeply nested data fails closed (not the canonical shape).
+  set deep to "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\",\"data\":{\"remedy\":{\"nested\":{\"a\":1}}}}"
+  set deep_diag to json_parse(deep)
+  expect rb_lsp_diag.normalize_diagnostic_strict(deep_diag) to be nothing
+
+  // Large data payload fails closed.
+  set big to "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"code\":\"RB001\",\"source\":\"redblue\",\"message\":\"ok\",\"remedy\":\"fix\",\"data\":{\"remedy\":\""
+  set bi to 0
+  while bi < 4096
+    set big to big + "x"
+    set bi to bi + 1
+  end
+  set big to big + "\"}}"
+  set big_diag to json_parse(big)
+  expect rb_lsp_diag.normalize_diagnostic_strict(big_diag) to be nothing
+  expect rb_lsp_diag.diagnostic_json(big_diag) to be nothing
+end
+
+test "ide-002 slice9: error_range fails closed on invalid source and malformed record"
+  import rb_lsp_diag
+
+  set raw_record to { line: 1, column: 1, length: 1, message: "x" }
+  // invalid Unicode / invalid source types fail closed
+  set bad_unicode to "a" + json_parse("\"\\u202e\"") + "b"
+  expect rb_lsp_diag.error_range(raw_record, bad_unicode) to be nothing
+  expect rb_lsp_diag.error_range(raw_record, nothing) to be nothing
+  expect rb_lsp_diag.error_range(raw_record, 42) to be nothing
+  expect rb_lsp_diag.error_range(raw_record, []) to be nothing
+  // malformed record
+  expect rb_lsp_diag.error_range(nothing, "abc") to be nothing
+  expect rb_lsp_diag.error_range("x", "abc") to be nothing
+  expect rb_lsp_diag.error_range(1, "abc") to be nothing
+  // valid case returns range
+  set ok to rb_lsp_diag.error_range({ line: 1, column: 1, length: 1, message: "x" }, "abc")
+  expect ok != nothing to be yes
+  expect ok.start.line to be 0
+  expect ok.start.character to be 0
+end
+
+test "ide-002 slice9: percent decode distinguishes empty from malformed and windows device distinguishes invalid encoding"
+  import rb_lsp_diag
+
+  set empty_ok to rb_lsp_diag.decode_ascii_percent_segment_result("")
+  expect empty_ok.ok to be yes
+  expect empty_ok.text to be ""
+
+  for each bad in ["%", "%2", "%GG", "%C3", "%E2%80"]
+    set r to rb_lsp_diag.decode_ascii_percent_segment_result(bad)
+    expect r.ok to be no
+    expect r.text to be ""
+  end
+
+  // malformed encoding is not a device (ok=no)
+  for each bad_dev in ["CON%ZZ", "CON%", "%2"]
+    set dr to rb_lsp_diag.is_windows_device_segment_result(bad_dev)
+    expect dr.ok to be no
+    expect dr.is_device to be no
+  end
+  // valid non-device non-ascii/normal names
+  set cafe to rb_lsp_diag.is_windows_device_segment_result("café")
+  expect cafe.ok to be yes
+  expect cafe.is_device to be no
+  set con to rb_lsp_diag.is_windows_device_segment_result("CON")
+  expect con.ok to be yes
+  expect con.is_device to be yes
+end

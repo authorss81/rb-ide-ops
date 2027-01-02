@@ -1,0 +1,104 @@
+test "ide-002 review closure: direct exported caps, strict position_json, percent fail-closed"
+  import rb_lsp_diag
+
+  // build_utf16_line_indices aggregate line-count and total-char caps.
+  expect rb_lsp_diag.max_source_length() <= 65536 to be yes
+  set many_lines to []
+  set mi to 0
+  while mi <= rb_lsp_diag.max_source_length() and mi <= 65536
+    append("many_lines", "a")
+    set mi to mi + 1
+  end
+  expect length(many_lines) to be rb_lsp_diag.max_source_length() + 1
+  expect rb_lsp_diag.build_utf16_line_indices(many_lines) to be []
+  set long_a to "a"
+  while length(long_a) < rb_lsp_diag.max_source_length() and length(long_a) < 65536
+    set long_a to long_a + long_a
+  end
+  set exact_line to text.slice(long_a, 0, rb_lsp_diag.max_source_length())
+  expect length(rb_lsp_diag.build_utf16_line_indices([exact_line])) to be 1
+  expect rb_lsp_diag.build_utf16_line_indices([exact_line + "a"]) to be []
+  expect rb_lsp_diag.build_utf16_line_indices([exact_line, "a"]) to be []
+  expect length(rb_lsp_diag.build_utf16_line_indices(["é😀x"])) to be 1
+  expect rb_lsp_diag.build_utf16_line_indices(nothing) to be []
+
+  // Malformed percent input is invalid (ok=no), not a device alias.
+  expect rb_lsp_diag.max_uri_length() <= 8192 to be yes
+  for each bad_dev in ["CON%ZZ", "CON%", "%", "%2", "PRN%G0", "COM1%2", "NUL%C0%AF", "%E2%80"]
+    set bad_dev_res to rb_lsp_diag.is_windows_device_segment_result(bad_dev)
+    expect bad_dev_res.ok to be no
+    expect bad_dev_res.is_device to be no
+    expect rb_lsp_diag.is_windows_device_segment(bad_dev) to be no
+  end
+  set huge_dev to "CON"
+  while length(huge_dev) <= 8192
+    set huge_dev to huge_dev + "a"
+  end
+  expect rb_lsp_diag.is_windows_device_segment_result(huge_dev).ok to be no
+  expect rb_lsp_diag.is_windows_device_segment(huge_dev) to be no
+  expect rb_lsp_diag.is_windows_device_segment("CON%20.txt") to be yes
+  expect rb_lsp_diag.is_windows_device_segment("CONSOLE") to be no
+
+  // position_json uses strict validation and fails closed for malformed data.
+  expect rb_lsp_diag.position_json({ line: 0, character: 0 }) to be "{\"line\":0,\"character\":0}"
+  for each bad_pos in [
+    nothing, "x", 1, [], yes,
+    {}, { line: 0 }, { character: 0 },
+    { line: "0", character: 0 }, { line: 0, character: "0" },
+    { line: -1, character: 0 }, { line: 0, character: -1 },
+    { line: 0.5, character: 0 }, { line: 0, character: 0.5 },
+    { line: 2147483648, character: 0 }, { line: 0, character: 2147483648 },
+    { line: 0, character: 0, extra: 1 }
+  ]
+    expect rb_lsp_diag.position_json(bad_pos) to be nothing
+  end
+
+  // path_has_forbidden_percent_encoding now rejects raw forbidden path bytes
+  // fail-closed, matching path_has_traversal/is_valid_uri on hostile raw input.
+  set raw_bad_paths to [
+    "/tmp/a b.rbl", "/tmp/a\tb.rbl", "/tmp/a" + json_parse("\"\\u0000\"") + "b.rbl",
+    "/tmp/a\tb", "/tmp/a\\b", "/tmp/a\"b", "/tmp/a#b", "/tmp/a?b",
+    "/tmp/a<b", "/tmp/a>b", "/tmp/a{b", "/tmp/a|b", "/tmp/a}b", "/tmp/a^b",
+    "/tmp/a`b", "/tmp/" + json_parse("\"\\u007f\"") + ".rbl",
+    "/tmp/café.rbl", "/tmp/" + json_parse("\"\\u202e\"") + ".rbl",
+    "/tmp/a:b", "/tmp/C:/x.rbl"
+  ]
+  for each rbp in raw_bad_paths
+    expect rb_lsp_diag.path_has_forbidden_percent_encoding(rbp) to be yes
+    expect rb_lsp_diag.path_has_traversal(rbp) to be yes
+    expect rb_lsp_diag.is_valid_uri("file://" + rbp) to be no
+  end
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/ok.rbl") to be no
+  // Safe ASCII escapes decode once (space, '#', '%') and stay accepted, while
+  // separators/dot segments/controls remain rejected.
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/a%20b.rbl") to be no
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/a%23b%25c.rbl") to be no
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/a%2fb.rbl") to be yes
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/%2e%2e/a.rbl") to be yes
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/%252e%252e/a.rbl") to be yes
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/C%3A/work/a.rbl") to be no
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/C:/work/a.rbl") to be no
+  expect rb_lsp_diag.path_has_forbidden_percent_encoding("/c:/work/a.rbl") to be no
+
+  // Huge limits/inputs to bounded_text and sanitize_diagnostic_text stay capped.
+  set huge_text to "a"
+  while length(huge_text) <= rb_lsp_diag.max_source_length() and length(huge_text) <= 65536
+    set huge_text to huge_text + huge_text
+  end
+  expect length(huge_text) > rb_lsp_diag.max_source_length() to be yes
+  expect rb_lsp_diag.bounded_text(huge_text, 9007199254740991) to be ""
+  expect rb_lsp_diag.sanitize_diagnostic_text(huge_text, 9007199254740991) to be ""
+  set over_san to text.slice(huge_text, 0, rb_lsp_diag.max_sanitizer_bytes() + 1)
+  expect length(rb_lsp_diag.bounded_text(over_san, 9007199254740991)) to be rb_lsp_diag.max_sanitizer_bytes()
+  expect rb_lsp_diag.sanitize_diagnostic_text(over_san, 9007199254740991) == rb_lsp_diag.bounded_text(over_san, 9007199254740991) to be yes
+  expect rb_lsp_diag.bounded_text("ABCD", 9007199254740991) to be "ABCD"
+  expect rb_lsp_diag.sanitize_diagnostic_text("ABCD", 9007199254740991) to be "ABCD"
+
+  // Huge URI candidate, authority, and extra-scheme list are rejected before scan.
+  expect rb_lsp_diag.is_valid_uri_with_schemes(huge_text, ["rb-doc"]) to be no
+  expect rb_lsp_diag.is_valid_uri_with_schemes("rb-doc:/work/a.rbl", ["rb-doc", "x", "y", "z", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "a", "s", "d", "f"]) to be no
+  expect rb_lsp_diag.is_valid_uri_with_schemes("rb-doc:/work/a.rbl", ["rb-doc"]) to be yes
+  expect rb_lsp_diag.is_valid_uri_authority(huge_text, "HTTPS") to be no
+  expect rb_lsp_diag.is_valid_uri_authority("example.com", "HTTPS") to be yes
+end
+

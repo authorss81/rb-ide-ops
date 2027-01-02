@@ -1,0 +1,8 @@
+[
+  {"code":"RB001","tip":"Check the highlighted syntax and add the missing delimiter or 'end'."},
+  {"code":"RB002","tip":"Declare the name or correct its spelling."},
+  {"code":"RB003","tip":"Make both operands the same type."},
+  {"code":"RB004","tip":"Close the string literal with a matching quote."},
+  {"code":"RB005","tip":"Rename or remove the duplicate declaration."},
+  {"code":"RB000","tip":"Review the highlighted range and apply the compiler's suggested fix."}
+]

@@ -1,0 +1,82 @@
+// ide-002 audit hardening: interval-only audits must be bounded, fail-closed,
+// and must never walk per-scalar Unicode domain.
+
+test "ide-002 hardening: nfkc audit is interval-only and bounded on empty/well-formed input"
+  import rb_lsp_diag
+
+  set empty_audit to rb_lsp_diag.nfkc_unsafe_codepoint_audit([])
+  expect empty_audit.ok to be no
+  expect empty_audit.mismatches to be 826545
+  expect empty_audit.scalars_checked to be 0
+  expect empty_audit.scalars_covered to be 1114112
+  expect empty_audit.classified_scalars to be 826545
+  expect empty_audit.ranges_checked to be 0
+
+  set ranges to rb_lsp_diag.nfkc_unsafe_codepoint_ranges()
+  set audit to rb_lsp_diag.nfkc_unsafe_codepoint_audit(ranges)
+  expect audit.ok to be yes
+  expect audit.mismatches to be 0
+  expect audit.scalars_checked to be 0
+  expect audit.scalars_covered to be 1114112
+  expect audit.classified_scalars to be 826545
+  expect audit.ranges_checked to be 777
+end
+
+test "ide-002 hardening: unicode word audit is interval-only and bounded on empty/well-formed input"
+  import rb_lsp_diag
+
+  set empty_audit to rb_lsp_diag.unicode_word_codepoint_audit([])
+  expect empty_audit.ok to be no
+  expect empty_audit.mismatches to be 145450
+  expect empty_audit.scalars_checked to be 0
+  expect empty_audit.scalars_covered to be 1114112
+  expect empty_audit.classified_scalars to be 145450
+  expect empty_audit.ranges_checked to be 0
+
+  set ranges to rb_lsp_diag.unicode_word_codepoint_ranges()
+  set audit to rb_lsp_diag.unicode_word_codepoint_audit(ranges)
+  expect audit.ok to be yes
+  expect audit.mismatches to be 0
+  expect audit.scalars_checked to be 0
+  expect audit.scalars_covered to be 1114112
+  expect audit.classified_scalars to be 145450
+  expect audit.ranges_checked to be 825
+end
+
+test "ide-002 hardening: audits fail closed on malformed or oversized range inputs"
+  import rb_lsp_diag
+
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit("bad").ok to be no
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit("bad").scalars_checked to be 0
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit([[0, 1, 2]]).ok to be no
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit([[1, 0]]).ok to be no
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit([[-1, 0]]).ok to be no
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit([[0, 1114112]]).ok to be no
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit([[0, 1.5]]).ok to be no
+  expect rb_lsp_diag.nfkc_unsafe_codepoint_audit([[0, 10], [5, 20]]).ok to be no
+
+  set too_many to []
+  set i to 0
+  while i < 1025
+    append("too_many", [i * 2, i * 2])
+    set i to i + 1
+  end
+  set oversized to rb_lsp_diag.nfkc_unsafe_codepoint_audit(too_many)
+  expect oversized.ok to be no
+  expect oversized.mismatches to be -1
+  expect oversized.scalars_checked to be 0
+
+  expect rb_lsp_diag.unicode_word_codepoint_audit("bad").ok to be no
+  expect rb_lsp_diag.unicode_word_codepoint_audit([[0, 1, 2]]).ok to be no
+  expect rb_lsp_diag.unicode_word_codepoint_audit([[0, 10], [5, 20]]).ok to be no
+  set too_many_word to []
+  set j to 0
+  while j < 4097
+    append("too_many_word", [j * 2, j * 2])
+    set j to j + 1
+  end
+  set oversized_word to rb_lsp_diag.unicode_word_codepoint_audit(too_many_word)
+  expect oversized_word.ok to be no
+  expect oversized_word.mismatches to be -1
+  expect oversized_word.scalars_checked to be 0
+end

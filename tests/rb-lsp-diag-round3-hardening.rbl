@@ -1,0 +1,158 @@
+// Round 3 adversarial regressions for rb-lsp-diag (ide-002):
+// recomputed classification-cache seals must not be trusted, exported
+// line-array entry points must validate every line, and complete publish
+// payloads (URI + diagnostics + envelope) must stay within max_payload_bytes.
+
+test "ide-002 round3: recomputed forgeable cache seal is rejected"
+  import rb_lsp_diag
+
+  set msg to "Unknown zizzle"
+  set forged_code to "RB001"
+  // Recompute the deterministic exported-seal algorithm for the forged map.
+  set h1 to 5381
+  set h2 to 911382323
+  set kb to bytes_from_text(msg)
+  set i to 0
+  while i < length(kb)
+    set h1 to (h1 * 131 + kb[i] + 1) % 1000000007
+    set h2 to (h2 * 131 + kb[i] + 3) % 1000000009
+    set i to i + 1
+  end
+  set h1 to (h1 * 131 + 257) % 1000000007
+  set h2 to (h2 * 131 + 263) % 1000000009
+  set cb to bytes_from_text(forged_code)
+  set i to 0
+  while i < length(cb)
+    set h1 to (h1 * 131 + cb[i] + 5) % 1000000007
+    set h2 to (h2 * 131 + cb[i] + 7) % 1000000009
+    set i to i + 1
+  end
+  set h1 to (h1 * 131 + 277) % 1000000007
+  set h2 to (h2 * 131 + 281) % 1000000009
+  set forged_seal to to_text(h1) + ":" + to_text(h2)
+
+  set forged to rb_lsp_diag.classify_message_cached(msg, rb_lsp_diag.max_classify_work(), [msg], [forged_code, forged_seal])
+  expect forged.ok to be yes
+  expect forged.hit to be no
+  expect forged.code to be "RB002"
+  expect forged.cache_values[0] to be "RB002"
+
+  // A recomputed-seal forgery must not grant a zero-cost hit at budget zero.
+  set forged_zero to rb_lsp_diag.classify_message_cached(msg, 0, [msg], [forged_code, forged_seal])
+  expect forged_zero.ok to be no
+  expect forged_zero.insufficient_budget to be yes
+  expect forged_zero.hit to be no
+  expect forged_zero.code to be nothing
+
+  // Genuine runtime-emitted caches still hit without spending budget.
+  set first to rb_lsp_diag.classify_message_cached(msg, rb_lsp_diag.max_classify_work(), [], [])
+  set second to rb_lsp_diag.classify_message_cached(msg, 0, first.cache_keys, first.cache_values)
+  expect second.ok to be yes
+  expect second.hit to be yes
+  expect second.cost to be 0
+  expect second.code to be "RB002"
+end
+
+test "ide-002 round3: exported line-list APIs reject invalid elements and aggregate size"
+  import rb_lsp_diag
+
+  set raw to { line: 1, column: 1, length: 1, message: "Unknown x", code: "RB001", severity: "error" }
+  set forbidden to json_parse("\"\\u0000\"")
+  set bad_line_lists to [
+    ["ok", "a" + forbidden + "b"],
+    ["a" + forbidden + "b"],
+    ["ok", 123],
+    [],
+    nothing
+  ]
+  for each bad_lines in bad_line_lists
+    expect rb_lsp_diag.to_diagnostic_in_lines(raw, bad_lines) to be nothing
+    expect rb_lsp_diag.map_raw_record_indexed(raw, bad_lines, nothing) to be nothing
+    expect rb_lsp_diag.diagnostic_from_validated_record(raw, nothing, bad_lines, nothing) to be nothing
+    set budgeted to rb_lsp_diag.diagnostic_from_validated_record_budgeted(raw, nothing, bad_lines, nothing, yes, rb_lsp_diag.max_classify_work(), rb_lsp_diag.max_infer_work(), [], [], [], [])
+    expect budgeted.diagnostic to be nothing
+  end
+
+  // Aggregate line budget: individually valid lines whose combined source
+  // (including separators) exceeds max_source_length fail closed.
+  set half_a to "a"
+  while length(half_a) < 40000
+    set half_a to half_a + half_a
+  end
+  set half_a to text.slice(half_a, 0, 40000)
+  set half_b to "b"
+  while length(half_b) < 30000
+    set half_b to half_b + half_b
+  end
+  set half_b to text.slice(half_b, 0, 30000)
+  set oversized_lines to [half_a, half_b]
+  expect rb_lsp_diag.to_diagnostic_in_lines(raw, oversized_lines) to be nothing
+  expect rb_lsp_diag.map_raw_record_indexed(raw, oversized_lines, nothing) to be nothing
+  expect rb_lsp_diag.diagnostic_from_validated_record(raw, nothing, oversized_lines, nothing) to be nothing
+
+  // Valid lines continue to map normally (not into fabricated empty ranges).
+  set good to rb_lsp_diag.to_diagnostic_in_lines(raw, ["abc"])
+  expect good != nothing to be yes
+  expect good.range.start.line to be 0
+  expect good.range.start.character to be 0
+  expect good.range.finish.character to be 1
+  expect rb_lsp_diag.map_raw_record_indexed(raw, ["abc"], nothing) != nothing to be yes
+  expect rb_lsp_diag.diagnostic_from_validated_record(raw, nothing, ["abc"], nothing) != nothing to be yes
+end
+
+test "ide-002 round3: final publish payload caps include URI and envelope bytes"
+  import rb_lsp_diag
+
+  set msg to "x"
+
+  set diag to {
+    range: { start: { line: 0, character: 0 }, finish: { line: 0, character: 1 } },
+    severity: 1,
+    code: "RB001",
+    source: "redblue",
+    message: msg,
+    remedy: "fix"
+  }
+  set short_uri to "file:///tmp/r.rbl"
+  set long_uri to "file:///tmp/"
+  expect rb_lsp_diag.max_uri_length() <= 8192 to be yes
+  set mul_lu to rb_lsp_diag.max_uri_length()
+  expect mul_lu <= 8192 to be yes
+  expect mul_lu > 0 to be yes
+  while length(long_uri) < mul_lu and length(long_uri) < 8192
+    set long_uri to long_uri + "a"
+  end
+  set uri_delta to length(long_uri) - length(short_uri)
+  expect uri_delta > 1000 to be yes
+  expect rb_lsp_diag.is_valid_uri(long_uri) to be yes
+
+  // Params: short URI fits at exact boundary; long URI pushes total over.
+  set short_params to rb_lsp_diag.publish_params_json(short_uri, [diag], 7)
+  expect short_params != nothing to be yes
+  set short_params_bytes to length(bytes_from_text(short_params))
+  set params_limit to short_params_bytes + uri_delta - 1
+  expect rb_lsp_diag.publish_params_json_with_limit(short_uri, [diag], 7, params_limit) != nothing to be yes
+  expect rb_lsp_diag.publish_params_json_with_limit(short_uri, [diag], 7, short_params_bytes - 1) to be nothing
+  expect rb_lsp_diag.publish_params_json_with_limit(long_uri, [diag], 7, params_limit) to be nothing
+
+  // Notification: cap applies to the complete JSON-RPC notification bytes.
+  set errors to [{ line: 1, column: 1, length: 1, code: "RB001", severity: "error", message: "boom", hint: "" }]
+  set src to "abc"
+  set short_notif to rb_lsp_diag.publish_notification_json(short_uri, errors, src, 7)
+  expect short_notif != nothing to be yes
+  set short_notif_bytes to length(bytes_from_text(short_notif))
+  set notif_limit to short_notif_bytes + uri_delta - 1
+  expect rb_lsp_diag.publish_notification_json_with_limit(short_uri, errors, src, 7, notif_limit) != nothing to be yes
+  expect rb_lsp_diag.publish_notification_json_with_limit(short_uri, errors, src, 7, short_notif_bytes - 1) to be nothing
+  expect rb_lsp_diag.publish_notification_json_with_limit(long_uri, errors, src, 7, notif_limit) to be nothing
+
+  // Raw JSON path: cap applies after parsing/mapping and envelope assembly.
+  set raw to "[{\"line\":1,\"column\":1,\"length\":1,\"code\":\"RB001\",\"message\":\"boom\"}]"
+  set short_raw to rb_lsp_diag.publish_raw_json(short_uri, raw, src, 7)
+  expect short_raw != nothing to be yes
+  set short_raw_bytes to length(bytes_from_text(short_raw))
+  set raw_limit to short_raw_bytes + uri_delta - 1
+  expect rb_lsp_diag.publish_raw_json_with_limit(short_uri, raw, src, 7, raw_limit) != nothing to be yes
+  expect rb_lsp_diag.publish_raw_json_with_limit(short_uri, raw, src, 7, short_raw_bytes - 1) to be nothing
+  expect rb_lsp_diag.publish_raw_json_with_limit(long_uri, raw, src, 7, raw_limit) to be nothing
+end

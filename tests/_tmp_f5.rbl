@@ -1,0 +1,96 @@
+test "ide-002 review major fixes: strict raw schema, byte work, serializer size, parser accounting"
+  import rb_lsp_diag
+
+  set src to "alpha beta\ngamma"
+  // Wrong-typed optional fields, out-of-range severities, and unknown/over-wide
+  // keys fail closed everywhere instead of being coerced or ignored.
+  set bad_records to [
+    { line: "1", column: 1, message: "x" },
+    { line: 1, column: "1", message: "x" },
+    { line: 1, column: 1, message: 42 },
+    { line: 1, column: 1, message: "x", length: "bad" },
+    { line: 1, column: 1, message: "x", length: -1 },
+    { line: 1, column: 1, message: "x", length: 1.5 },
+    { line: 1, column: 1, message: "x", code: 99 },
+    { line: 1, column: 1, message: "x", severity: 7 },
+    { line: 1, column: 1, message: "x", severity: 0 },
+    { line: 1, column: 1, message: "x", severity: 2.5 },
+    { line: 1, column: 1, message: "x", severity: "bogus" },
+    { line: 1, column: 1, message: "x", hint: [] },
+    { line: 1, column: 1, message: "x", extra: 1 }
+  ]
+  for each bad in bad_records
+    expect rb_lsp_diag.is_valid_raw_record(bad) to be no
+    expect rb_lsp_diag.validate_raw_record(bad).valid to be no
+    expect rb_lsp_diag.map_raw_diagnostics([bad], src) to be nothing
+    expect rb_lsp_diag.map_compiler_errors([bad], src) to be nothing
+    expect rb_lsp_diag.to_diagnostic(bad, src) to be nothing
+    expect rb_lsp_diag.normalize_error(bad, src) to be nothing
+  end
+  set bad_json to "[{\"line\":1,\"column\":1,\"message\":\"Unknown name\",\"code\":99,\"length\":\"bad\",\"severity\":7,\"hint\":[]}]"
+  expect rb_lsp_diag.diagnostics_from_json(bad_json, src) to be nothing
+  expect rb_lsp_diag.publish_raw_json("file:///tmp/bad.rbl", bad_json, src, 1) to be nothing
+  set good to { line: 1, column: 1, length: 1, code: "RB001", severity: "warning", message: "x", hint: "tip" }
+  expect rb_lsp_diag.is_valid_raw_record(good) to be yes
+  expect length(rb_lsp_diag.map_raw_diagnostics([good], src)) to be 1
+
+  // Over-wide raw records are rejected before field scans; the work result
+  // fails closed without scanning entries.
+  set wide_fields to "{\"line\":1,\"column\":1,\"message\":\"x\""
+  set wk to 0
+  while wk < 64
+    set wide_fields to wide_fields + ",\"k" + to_text(wk) + "\":" + to_text(wk)
+    set wk to wk + 1
+  end
+  set wide_fields to wide_fields + "}"
+  set wide_raw to json_parse(wide_fields)
+  expect rb_lsp_diag.is_valid_raw_record(wide_raw) to be no
+  expect rb_lsp_diag.validate_raw_record(wide_raw).valid to be no
+  expect rb_lsp_diag.map_raw_diagnostics([wide_raw], src) to be nothing
+  set wide_work to rb_lsp_diag.map_raw_diagnostics_with_work([wide_raw], src)
+  expect wide_work.diagnostics to be nothing
+  expect wide_work.work.records_scanned to be 0
+  expect wide_work.work.field_work_used to be 0
+
+  // Field-work estimate charges UTF-8 bytes once per record (not code points
+  // and not twice): astral code point adds 3 bytes over ASCII, and N records
+  // scale linearly from one record's measured field work.
+  set ascii_one to rb_lsp_diag.map_raw_diagnostics_with_work([{ line: 1, column: 1, message: "x" }], "x")
+  set astral_one to rb_lsp_diag.map_raw_diagnostics_with_work([{ line: 1, column: 1, message: "😀" }], "x")
+  expect astral_one.work.field_work_used - ascii_one.work.field_work_used to be 3
+  set two_records to rb_lsp_diag.map_raw_diagnostics_with_work([{ line: 1, column: 1, message: "x" }, { line: 1, column: 1, message: "x" }], "x")
+  expect two_records.work.field_work_used to be ascii_one.work.field_work_used * 2
+  expect two_records.work.records_scanned to be 2
+  // Exported builder revalidates raw even when caller forges a valid fields record.
+  set forged_fields to { valid: yes, line: 9, column: 9, length: 9, message: "FORGED", has_code: no, code: "", has_length: yes, length: 9, has_hint: no, hint: "", has_severity: no, severity: 1 }
+  set forged_build to rb_lsp_diag.diagnostic_from_validated_record_budgeted({ line: 1, column: 1, message: "x", extra: 1 }, forged_fields, [src], nothing, yes, rb_lsp_diag.max_classify_work(), 1000, [], [], [], [])
+  expect forged_build.diagnostic to be nothing
+
+  // Serializer byte accounting uses actual host serialization (quotes,
+  // backslashes, slashes, dollars, and astral UTF-8), not a hand escape model.
+  set uri to "file:///tmp/caf%C3%A9.rbl"
+  set tricky_errors to [{ line: 1, column: 1, length: 2, code: "RB909", severity: "warning", message: "Unknown \"x\" \\ / $ 😀", hint: "tip \"q\" \\ / $ é😀" }]
+  set tricky_mapped to rb_lsp_diag.map_compiler_errors(tricky_errors, src)
+  expect length(tricky_mapped) to be 1
+  set params_json to rb_lsp_diag.publish_params_json(uri, tricky_mapped, 7)
+  expect params_json != nothing to be yes
+  set params_work to rb_lsp_diag.publish_params_with_work(uri, tricky_errors, src, 7)
+  expect params_work.params != nothing to be yes
+  expect params_work.work.serialized_bytes to be length(bytes_from_text(params_json))
+  expect params_work.work.payload_parse_calls to be 1
+  expect params_work.work.payload_parse_work > 0 to be yes
+  expect params_work.work.payload_parse_work <= rb_lsp_diag.max_json_parser_work() to be yes
+  expect params_work.work.work_units to be params_work.work.map_work_units + params_work.work.uri_scan_work + params_work.work.serialized_bytes + params_work.work.payload_parse_work
+  set notif_work to rb_lsp_diag.publish_notification_json_with_work(uri, tricky_errors, src, 7)
+  expect notif_work.json != nothing to be yes
+  expect notif_work.work.serialized_bytes to be length(bytes_from_text(params_json))
+  expect notif_work.work.serialized_bytes to be params_work.work.serialized_bytes
+  expect notif_work.work.payload_parse_calls to be 1
+  expect notif_work.work.payload_parse_work > 0 to be yes
+  expect notif_work.work.payload_parse_work to be params_work.work.payload_parse_work
+  expect notif_work.work.work_units to be notif_work.work.map_work_units + notif_work.work.uri_scan_work + notif_work.work.serialized_bytes + notif_work.work.payload_parse_work
+  set encoded_tricky to rb_lsp_diag.diagnostic_json(tricky_mapped[0])
+  expect encoded_tricky != nothing to be yes
+  expect rb_lsp_diag.diagnostics_array_json([tricky_mapped[0]]) != nothing to be yes
+  expect length(bytes_from_text(rb_lsp_diag.diagnostics_array_json([tricky_mapped[0]]))) to be length(bytes_from_text(encoded_tricky)) + 2
+end

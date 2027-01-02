@@ -1,0 +1,98 @@
+test "ide-002 round2: URI scan work is aligned at max boundary and accounted per operation"
+  import rb_lsp_diag
+
+  set max_work to rb_lsp_diag.max_uri_scan_work()
+  set max_len to rb_lsp_diag.max_uri_length()
+  expect max_len <= 8192 to be yes
+  expect max_len > 0 to be yes
+  set short_est to rb_lsp_diag.uri_scan_work_estimate("file:///a.rbl")
+  set mid_est to rb_lsp_diag.uri_scan_work_estimate("file:///tmp/" + "a" + "b")
+  expect short_est > 0 to be yes
+  expect mid_est > short_est to be yes
+  expect rb_lsp_diag.uri_scan_work_estimate(42) to be 0
+  expect rb_lsp_diag.uri_scan_work_estimate("") to be 0
+  // Real operations report deterministic work (not just formula): increasing
+  // candidate size and adversarial structure increases actual charged work.
+  set short_work to rb_lsp_diag.is_valid_uri_with_work("file:///a.rbl").work
+  set longer_work to rb_lsp_diag.is_valid_uri_with_work("file:///tmp/abcdefghijklmnop.rbl").work
+  expect short_work >= 1 to be yes
+  expect longer_work > short_work to be yes
+
+  set long_uri to "file:///tmp/"
+  while length(long_uri) < 4000
+    set long_uri to long_uri + "a"
+  end
+  expect rb_lsp_diag.uri_scan_work_estimate(long_uri) <= max_work to be yes
+  expect rb_lsp_diag.is_valid_uri(long_uri) to be yes
+  // The estimate ceiling admits every candidate up to max_uri_length exactly:
+  // the old mismatch rejected max-length valid URIs even though the length
+  // precheck allowed them.
+  set maxed_uri to "file:///tmp/"
+  while length(maxed_uri) < max_len and length(maxed_uri) < 8192
+    set maxed_uri to maxed_uri + "a"
+  end
+  expect length(maxed_uri) to be max_len
+  expect rb_lsp_diag.uri_scan_work_estimate(maxed_uri) <= max_work to be yes
+  expect rb_lsp_diag.is_valid_uri(maxed_uri) to be yes
+  expect rb_lsp_diag.sanitize_uri(maxed_uri) to be maxed_uri
+  expect rb_lsp_diag.is_valid_uri_with_schemes(maxed_uri, ["file"]) to be yes
+  expect rb_lsp_diag.sanitize_uri_with_schemes(maxed_uri, ["file"]) to be maxed_uri
+  // Just past max_uri_length is rejected by the length precheck with zero work.
+  expect rb_lsp_diag.uri_scan_work_estimate(maxed_uri + "a") to be 0
+  expect rb_lsp_diag.is_valid_uri_with_work(maxed_uri + "a").valid to be no
+  expect rb_lsp_diag.is_valid_uri_with_work(maxed_uri + "a").work <= max_work to be yes
+
+  // Adversarial percent/segment/authority candidates report real non-zero work
+  // that stays within the same deterministic ceiling as the estimate. These
+  // exercise actual validator branches (percent decode, segment/path scans,
+  // authority checks), not just uri_scan_work_estimate().
+  set adversarial_len to 600
+  set pct_uri to "file:///tmp/"
+  while length(pct_uri) + 6 <= adversarial_len
+    set pct_uri to pct_uri + "%C3%A9"
+  end
+  expect rb_lsp_diag.is_valid_uri(pct_uri) to be yes
+  set seg_uri to "file:///tmp/"
+  while length(seg_uri) + 2 <= adversarial_len
+    set seg_uri to seg_uri + "a/"
+  end
+  set auth_fill to "a"
+  while length(auth_fill) < adversarial_len
+    set auth_fill to auth_fill + auth_fill
+  end
+  set auth_uri to "https://" + text.slice(auth_fill, 0, adversarial_len - 10) + "/a"
+  expect length(auth_uri) to be adversarial_len
+  set probes to [
+    "file:///a.rbl", long_uri, maxed_uri, pct_uri, seg_uri, auth_uri,
+    "file:///tmp/CON.rbl", "file:///tmp/../x.rbl", "https://bad_host/a",
+    "file:///tmp/a%20b.rbl", "file:///tmp/%2e%2e/x.rbl", "file:///tmp/a%2Fb.rbl",
+    "https://example.com:8080/path/to/file.rbl", "vscode-vfs://github/owner/repo/file.rbl"
+  ]
+  for each probe in probes
+    set checked to rb_lsp_diag.is_valid_uri_with_work(probe)
+    set est to rb_lsp_diag.uri_scan_work_estimate(probe)
+    expect checked.work >= 1 to be yes
+    expect checked.work <= est to be yes
+    expect checked.work <= max_work to be yes
+    expect checked.valid to be rb_lsp_diag.is_valid_uri(probe)
+    set sanitized to rb_lsp_diag.sanitize_uri_with_work(probe)
+    expect sanitized.work >= 1 to be yes
+    expect sanitized.work <= max_work to be yes
+    expect sanitized.work <= est to be yes
+    expect sanitized.uri to be rb_lsp_diag.sanitize_uri(probe)
+  end
+  // Adversarial encodings must charge real work and fail closed.
+  set bad_pct to "file:///tmp/%ZZ" + text.slice(auth_fill, 0, 200)
+  set bad_pct_res to rb_lsp_diag.is_valid_uri_with_work(bad_pct)
+  expect bad_pct_res.valid to be no
+  expect bad_pct_res.work >= 1 to be yes
+  expect bad_pct_res.work <= rb_lsp_diag.uri_scan_work_estimate(bad_pct) to be yes
+  set bad_pct_san to rb_lsp_diag.sanitize_uri_with_work(bad_pct)
+  expect bad_pct_san.uri to be ""
+  expect bad_pct_san.work to be bad_pct_res.work
+
+  expect rb_lsp_diag.sanitize_uri_with_work(nothing).uri to be ""
+  expect rb_lsp_diag.sanitize_uri_with_work(nothing).work to be 1
+  expect rb_lsp_diag.sanitize_uri_with_work("not-a-uri").uri to be ""
+  expect rb_lsp_diag.sanitize_uri_with_work("not-a-uri").work >= 1 to be yes
+end

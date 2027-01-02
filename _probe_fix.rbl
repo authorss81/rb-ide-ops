@@ -1,0 +1,13 @@
+import rb_lsp_diag
+print("uri CONSOLE: " + to_text(rb_lsp_diag.is_valid_uri("file:///tmp/CONSOLE.rbl")))
+print("pht CONSOLE: " + to_text(rb_lsp_diag.path_has_traversal("/tmp/CONSOLE.rbl")))
+print("phpe CONSOLE: " + to_text(rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/CONSOLE.rbl")))
+print("wds CONSOLE.rbl: " + to_text(rb_lsp_diag.is_windows_device_segment("CONSOLE.rbl")))
+print("wds CON%20.txt: " + to_text(rb_lsp_diag.is_windows_device_segment("CON%20.txt")))
+print("uri cafe: " + to_text(rb_lsp_diag.is_valid_uri("file:///tmp/caf%C3%A9.rbl")))
+print("phpe cafe: " + to_text(rb_lsp_diag.path_has_forbidden_percent_encoding("/tmp/caf%C3%A9.rbl")))
+print("pht cafe: " + to_text(rb_lsp_diag.path_has_traversal("/tmp/caf%C3%A9.rbl")))
+print("uri /tmp/ok: " + to_text(rb_lsp_diag.is_valid_uri("file:///tmp/ok.rbl")))
+print("uri /foo: " + to_text(rb_lsp_diag.is_valid_uri("file:///foo")))
+print("uri scheme /foo: " + to_text(rb_lsp_diag.is_valid_uri("file:///foo")))
+print("auth empty FILE: " + to_text(rb_lsp_diag.is_valid_uri_authority("", "FILE")))

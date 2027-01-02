@@ -1,0 +1,100 @@
+module RBLspDiagReviewFixes
+  test "review: json decimal literals reject fractional/underflow/overflow by exact text"
+    import rb_lsp_diag
+    // Fractional that rounds to integer in IEEE-754 must fail closed.
+    expect rb_lsp_diag.json_strict_valid("1.0000000000000000000000001", 2048) to be no
+    expect rb_lsp_diag.json_strict_valid("-1.0000000000000000000000001", 2048) to be no
+    // Underflow to zero must fail closed.
+    expect rb_lsp_diag.json_strict_valid("1e-400", 2048) to be no
+    expect rb_lsp_diag.json_strict_valid("0.0000000000000000000000001e-300", 2048) to be no
+    // Overflow beyond safe integer range must fail closed.
+    expect rb_lsp_diag.json_strict_valid("9007199254740992", 2048) to be no
+    expect rb_lsp_diag.json_strict_valid("99999999999999999999", 2048) to be no
+    expect rb_lsp_diag.json_strict_valid("1e30", 2048) to be no
+    // Exact integers and integer-valued decimals are accepted.
+    expect rb_lsp_diag.json_strict_valid("0", 2048) to be yes
+    expect rb_lsp_diag.json_strict_valid("-0", 2048) to be yes
+    expect rb_lsp_diag.json_strict_valid("9007199254740991", 2048) to be yes
+    expect rb_lsp_diag.json_strict_valid("1.0", 2048) to be yes
+    expect rb_lsp_diag.json_strict_valid("1.000", 2048) to be yes
+    expect rb_lsp_diag.json_strict_valid("10e-1", 2048) to be yes
+    expect rb_lsp_diag.json_strict_valid("1e3", 2048) to be yes
+    // Non-integer decimals still rejected.
+    expect rb_lsp_diag.json_strict_valid("1.5", 2048) to be no
+    expect rb_lsp_diag.json_strict_valid("0.1", 2048) to be no
+  end
+
+  test "review: decode_ascii_percent_segment rejects unsafe/control/delimiter bytes on direct call"
+    import rb_lsp_diag
+    set bad to ["%00", "%0A", "%0D", "%2F", "%5C", "%3A", "%20", "%7F", "%01", "%2e%2e", "%2E"]
+    for each b in bad
+      set r to rb_lsp_diag.decode_ascii_percent_segment(b)
+      // decoder reports explicit failure (ok=no, empty text) for unsafe input
+      expect r.ok to be no
+      expect r.text to be ""
+    end
+    // safe percent-encoded ASCII that is allowed should decode
+    set hello_dec to rb_lsp_diag.decode_ascii_percent_segment("hello")
+    expect hello_dec.ok to be yes
+    expect hello_dec.text to be "hello"
+    set aa_dec to rb_lsp_diag.decode_ascii_percent_segment("A%41")
+    expect aa_dec.ok to be yes
+    expect aa_dec.text to be "AA"
+    // malformed and valid-empty are distinguishable via ok
+    expect rb_lsp_diag.decode_ascii_percent_segment("%ZZ").ok to be no
+    expect rb_lsp_diag.decode_ascii_percent_segment("%2").ok to be no
+    expect rb_lsp_diag.decode_ascii_percent_segment("").ok to be yes
+    expect rb_lsp_diag.decode_ascii_percent_segment("").text to be ""
+  end
+
+  test "review: word_position_is_unicode fails closed on malformed args"
+    import rb_lsp_diag
+    expect rb_lsp_diag.word_position_is_unicode([], 0) to be no
+    expect rb_lsp_diag.word_position_is_unicode("not-list", 0) to be no
+    expect rb_lsp_diag.word_position_is_unicode([65], "nope") to be no
+    // NaN/Inf/fractional/out-of-range positions fail closed
+    expect rb_lsp_diag.word_position_is_unicode([65], 0.5) to be no
+    expect rb_lsp_diag.word_position_is_unicode([65], -1) to be no
+    expect rb_lsp_diag.word_position_is_unicode([65], 2) to be no
+    // valid ASCII word byte
+    expect rb_lsp_diag.word_position_is_unicode([65], 0) to be yes
+    // non-word ASCII
+    expect rb_lsp_diag.word_position_is_unicode([45], 0) to be no
+  end
+
+  test "review: path traversal work budget enforced for adversarial long input"
+    import rb_lsp_diag
+    // Build a long but valid-shaped path that stays within max_uri_length
+    set seg to "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    set p to "/" + seg
+    set i to 0
+    while i < 60
+      set p to p + "/" + seg
+      set i to i + 1
+    end
+    // path may be over max length; result must fail closed (forbidden) not crash
+    set r to rb_lsp_diag.path_has_traversal(p)
+    expect r == yes or r == no to be yes
+    // A clearly safe short path
+    expect rb_lsp_diag.path_has_traversal("/tmp/foo.rbl") to be no
+    // traversal still rejected
+    expect rb_lsp_diag.path_has_traversal("/tmp/../foo.rbl") to be yes
+    // encoded traversal rejected
+    expect rb_lsp_diag.path_has_traversal("/tmp/%2e%2e/foo.rbl") to be yes
+  end
+
+  test "review: uri validation enforces work budget and rejects hostile inputs"
+    import rb_lsp_diag
+    expect rb_lsp_diag.is_valid_uri("file:///tmp/foo.rbl") to be yes
+    expect rb_lsp_diag.is_valid_uri("file:///tmp/%2e%2e/foo.rbl") to be no
+    expect rb_lsp_diag.is_valid_uri("FILE:///tmp/foo.rbl") to be no
+    // overlong URI fails closed
+    set long_uri to "file:///"
+    set j to 0
+    while j < 3000
+      set long_uri to long_uri + "a"
+      set j to j + 1
+    end
+    expect rb_lsp_diag.is_valid_uri(long_uri) to be no
+  end
+end

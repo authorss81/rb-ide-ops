@@ -1,0 +1,419 @@
+// ide-002 review closure regression tests.
+// Independent-oracle boundary/stride predicate checks, exact-decimal JSON
+// number rejection, direct percent-decoder policy, malformed word positions,
+// and hard URI work-budget bounds.
+
+test "ide-002 closure: independent fixture oracle checks NFKC predicate boundaries and strides"
+  import rb_lsp_diag
+
+  set fixture_path to "tests/fixtures/rb_lsp_diag_nfkc_unsafe_unicode16.json"
+  if files_exists(fixture_path) == no then
+    set fixture_path to "../tests/fixtures/rb_lsp_diag_nfkc_unsafe_unicode16.json"
+  end
+  set fixture to json_parse(files_read(fixture_path))
+  set ranges to fixture.unsafe_ranges
+  set table_audit to rb_lsp_diag.nfkc_unsafe_codepoint_audit(ranges)
+  expect table_audit.ok to be yes
+  expect table_audit.mismatches to be 0
+  expect table_audit.scalars_checked to be 0
+  expect table_audit.scalars_covered to be 1114112
+  expect table_audit.classified_scalars to be 826545
+
+  // Independent per-scalar oracle: for each disjoint sorted range, the
+  // endpoints are classified unsafe and their adjacent gap scalars safe.
+  set boundary_checks to 0
+  for each rng in ranges
+    set lo to rng[0]
+    set hi to rng[1]
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(lo) to be yes
+    set boundary_checks to boundary_checks + 1
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(hi) to be yes
+    set boundary_checks to boundary_checks + 1
+    if lo > 0 then
+      expect rb_lsp_diag.is_nfkc_unsafe_codepoint(lo - 1) to be no
+      set boundary_checks to boundary_checks + 1
+    end
+    if hi < 1114111 then
+      expect rb_lsp_diag.is_nfkc_unsafe_codepoint(hi + 1) to be no
+      set boundary_checks to boundary_checks + 1
+    end
+  end
+  expect boundary_checks >= 1554 to be yes
+
+  // Deterministic full-domain stride sample checked against an independent
+  // fixture scan (not the module table).
+  set stride_i to 0
+  set sample_count to 0
+  while stride_i < 1114112
+    set expected to no
+    for each srng in ranges
+      if stride_i >= srng[0] and stride_i <= srng[1] then
+        set expected to yes
+      end
+    end
+    expect rb_lsp_diag.is_nfkc_unsafe_codepoint(stride_i) to be expected
+    set sample_count to sample_count + 1
+    set stride_i to stride_i + 4093
+  end
+  expect sample_count >= 270 to be yes
+  // Exhaustive domain cardinality is asserted through the interval arithmetic
+  // audit, never fabricated as per-scalar predicate calls.
+  expect table_audit.scalars_checked == 1114112 to be no
+end
+
+test "ide-002 closure: independent fixture oracle checks Unicode word predicate boundaries"
+  import rb_lsp_diag
+
+  set fixture_path to "tests/fixtures/rb_lsp_diag_word_unicode16.json"
+  if files_exists(fixture_path) == no then
+    set fixture_path to "../tests/fixtures/rb_lsp_diag_word_unicode16.json"
+  end
+  set fixture to json_parse(files_read(fixture_path))
+  set ranges to fixture.word_ranges
+  set table_audit to rb_lsp_diag.unicode_word_codepoint_audit(ranges)
+  expect table_audit.ok to be yes
+  expect table_audit.mismatches to be 0
+  expect table_audit.scalars_checked to be 0
+  expect table_audit.scalars_covered to be 1114112
+  expect table_audit.classified_scalars to be 145450
+
+  set boundary_checks to 0
+  for each rng in ranges
+    set lo to rng[0]
+    set hi to rng[1]
+    expect rb_lsp_diag.is_unicode_word_codepoint(lo) to be yes
+    set boundary_checks to boundary_checks + 1
+    expect rb_lsp_diag.is_unicode_word_codepoint(hi) to be yes
+    set boundary_checks to boundary_checks + 1
+    if lo > 0 then
+      expect rb_lsp_diag.is_unicode_word_codepoint(lo - 1) to be no
+      set boundary_checks to boundary_checks + 1
+    end
+    if hi < 1114111 then
+      expect rb_lsp_diag.is_unicode_word_codepoint(hi + 1) to be no
+      set boundary_checks to boundary_checks + 1
+    end
+  end
+  expect boundary_checks >= 1650 to be yes
+  expect table_audit.scalars_checked == 1114112 to be no
+end
+
+test "ide-002 closure: exact decimal JSON numbers reject rounded fractional and underflow bypasses"
+  import rb_lsp_diag
+
+  set bad_numbers to [
+    "1.0000000000000000000000001",
+    "1e-400",
+    "1e-324",
+    "0.0000000000000000000000001",
+    "1.5",
+    "0.5",
+    "-0.0001",
+    "1e400",
+    "-1e309",
+    "1e999999999",
+    "9007199254740992",
+    "-9007199254740992",
+    "1e18",
+    "123456789012345678901234567890"
+  ]
+  for each bad_num in bad_numbers
+    expect rb_lsp_diag.json_strict_valid(bad_num) to be no
+  end
+  set exact_integer_forms to [
+    "0",
+    "-0",
+    "-0.0",
+    "0e-999999",
+    "1",
+    "-1",
+    "100.0",
+    "1.000e2",
+    "100e-2",
+    "0.001e3",
+    "1e3",
+    "-2.5e10",
+    "1e15",
+    "9007199254740991",
+    "-9007199254740991",
+    "1e-0"
+  ]
+  for each good_num in exact_integer_forms
+    expect rb_lsp_diag.json_strict_valid(good_num) to be yes
+  end
+
+  // Metadata bypass attempts must fail closed all the way through the parser.
+  set all_invalid to "["
+  set all_invalid to all_invalid + "{\"line\":1.0000000000000000000000001,\"column\":1,\"message\":\"x\"},"
+  set all_invalid to all_invalid + "{\"line\":1e-400,\"column\":1,\"message\":\"x\"},"
+  set all_invalid to all_invalid + "{\"line\":1,\"column\":1e-400,\"message\":\"x\"},"
+  set all_invalid to all_invalid + "{\"line\":1,\"column\":1,\"length\":1e-324,\"message\":\"x\"},"
+  set all_invalid to all_invalid + "{\"line\":1,\"column\":1,\"severity\":1.5,\"message\":\"x\"},"
+  set all_invalid to all_invalid + "{\"line\":9007199254740992,\"column\":1,\"message\":\"x\"}"
+  set all_invalid to all_invalid + "]"
+  expect rb_lsp_diag.json_strict_valid(all_invalid) to be no
+  expect rb_lsp_diag.diagnostics_from_json(all_invalid, "abc") to be nothing
+  for each bad_meta in [
+    "[{\"line\":1.0000000000000000000000001,\"column\":1,\"message\":\"x\"}]",
+    "[{\"line\":1e-400,\"column\":1,\"message\":\"x\"}]",
+    "[{\"line\":1,\"column\":1e-400,\"message\":\"x\"}]",
+    "[{\"line\":1,\"column\":1,\"length\":1e-324,\"message\":\"x\"}]",
+    "[{\"line\":1,\"column\":1,\"severity\":1.5,\"message\":\"x\"}]",
+    "[{\"line\":9007199254740992,\"column\":1,\"message\":\"x\"}]"
+  ]
+    expect rb_lsp_diag.json_strict_valid(bad_meta) to be no
+    expect rb_lsp_diag.diagnostics_from_json(bad_meta, "abc") to be nothing
+  end
+  // Exact integer notation remains accepted end-to-end.
+  set ok_meta to "[{\"line\":1.0e0,\"column\":1.00,\"length\":0e5,\"message\":\"x\"}]"
+  expect rb_lsp_diag.json_strict_valid(ok_meta) to be yes
+  expect rb_lsp_diag.diagnostics_from_json(ok_meta, "abc") != nothing to be yes
+end
+
+test "ide-002 closure: direct percent decoder enforces ASCII and scalar policy"
+  import rb_lsp_diag
+
+  set forbidden_encoded to [
+    "%00", "%0A", "%0D", "%1F", "%7F", "%2F", "%5C", "%3A", "%3F",
+    "%22", "%3C", "%3E", "%5E", "%60", "%7B", "%7C", "%7D", "%GG",
+    "%2", "%", "%C0%AF", "%ED%A0%80", "%F4%90%80%80", "%C3"
+  ]
+  for each bad_enc in forbidden_encoded
+    set bad_res to rb_lsp_diag.decode_ascii_percent_segment(bad_enc)
+    expect bad_res.ok to be no
+    expect bad_res.text to be ""
+    expect bad_res.work > 0 to be yes
+    set bad_res2 to rb_lsp_diag.decode_ascii_percent_segment_result(bad_enc)
+    expect bad_res2.ok to be no
+    expect bad_res2.text to be ""
+    expect rb_lsp_diag.decode_ascii_percent_segment_work(bad_enc).ok to be no
+    expect rb_lsp_diag.decode_ascii_percent_segment_work(bad_enc).text to be ""
+  end
+  set forbidden_raw to [
+    "a/b", "a\\b", "a:b", "a?b", "a<b", "a>b", "a^b", "a`b", "a{b",
+    "a|b", "a}b", json_parse("\"a\\u0000b\""), json_parse("\"a\\u000ab\""),
+    json_parse("\"a\\u001fb\""), json_parse("\"a\\u007fb\"")
+  ]
+  for each bad_raw in forbidden_raw
+    set bad_raw_res to rb_lsp_diag.decode_ascii_percent_segment(bad_raw)
+    expect bad_raw_res.ok to be no
+    expect bad_raw_res.text to be ""
+    expect rb_lsp_diag.decode_ascii_percent_segment_result(bad_raw).ok to be no
+  end
+  // Valid empty input is distinguishable from malformed input via ok.
+  set empty_dec to rb_lsp_diag.decode_ascii_percent_segment_result("")
+  expect empty_dec.ok to be yes
+  expect empty_dec.text to be ""
+  expect rb_lsp_diag.decode_ascii_percent_segment_result("%").ok to be no
+  expect rb_lsp_diag.decode_ascii_percent_segment_result("%2").ok to be no
+  expect rb_lsp_diag.decode_ascii_percent_segment_result("%GG").ok to be no
+  set ok_dec to rb_lsp_diag.decode_ascii_percent_segment("a%20b")
+  expect ok_dec.ok to be yes
+  expect ok_dec.text to be "a b"
+  expect rb_lsp_diag.decode_ascii_percent_segment_result("a%20b").ok to be yes
+  set hash_dec to rb_lsp_diag.decode_ascii_percent_segment("%23")
+  expect hash_dec.ok to be yes
+  expect hash_dec.text to be "#"
+  set pct_dec to rb_lsp_diag.decode_ascii_percent_segment("%25")
+  expect pct_dec.ok to be yes
+  expect pct_dec.text to be "%"
+  expect rb_lsp_diag.decode_ascii_percent_segment("a#b").text to be "a#b"
+  expect rb_lsp_diag.decode_ascii_percent_segment("%C3%A9").text to be "é"
+  expect rb_lsp_diag.decode_ascii_percent_segment("é").text to be "é"
+  expect rb_lsp_diag.decode_ascii_percent_segment_result("%C3%A9").ok to be yes
+  expect rb_lsp_diag.decode_ascii_percent_segment_work("a%20b").work > 0 to be yes
+end
+
+test "ide-002 closure: word_position_is_unicode rejects malformed positions without throwing"
+  import rb_lsp_diag
+
+  set bad_positions to [1.5, -0.5, "NaN", "Infinity", "0", nothing, [], {}, yes, no, 9007199254740992, 1e300]
+  for each bad_pos in bad_positions
+    set result to yes
+    set threw to no
+    try
+      set result to rb_lsp_diag.word_position_is_unicode([97, 98], bad_pos)
+    catch e
+      set threw to yes
+    end
+    expect threw to be no
+    expect result to be no
+  end
+  expect rb_lsp_diag.word_position_is_unicode([97], 0) to be yes
+  expect rb_lsp_diag.word_position_is_unicode([97], 1) to be no
+  expect rb_lsp_diag.word_position_is_unicode([97], -1) to be no
+  expect rb_lsp_diag.word_position_is_unicode("not-a-list", 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode(["x"], 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode([300], 0) to be no
+  expect rb_lsp_diag.word_position_is_unicode(nothing, 0) to be no
+end
+
+test "ide-002 closure: URI work budget aborts are hard-bounded and charge device scans"
+  import rb_lsp_diag
+
+  set max_work to rb_lsp_diag.max_uri_scan_work()
+  set max_len to rb_lsp_diag.max_uri_length()
+  // Bounded test growth: never trust implementation getters to cap loops.
+  expect max_len <= 8192 to be yes
+  expect max_work <= 394240 to be yes
+  expect max_work > 0 to be yes
+  set maxed to "file:///tmp/"
+  while length(maxed) < max_len and length(maxed) < 8192
+    set maxed to maxed + "a"
+  end
+  expect length(maxed) to be max_len
+  expect rb_lsp_diag.uri_scan_work_estimate(maxed) to be max_work
+  set maxed_res to rb_lsp_diag.is_valid_uri_with_work(maxed)
+  expect maxed_res.valid to be yes
+  expect maxed_res.work >= 1 to be yes
+  expect maxed_res.work <= max_work to be yes
+  expect rb_lsp_diag.sanitize_uri_with_work(maxed).work <= max_work to be yes
+
+  set adversarial to [
+    "file:///tmp/" + "%C3%A9" + "%C3%A9" + "%C3%A9" + "/a%20b.rbl",
+    "file:///tmp/CON%20.txt/a.rbl",
+    "file:///tmp/" + "a%2Fb%5Cc%3Ad" + "/x.rbl",
+    "file:///tmp/%GG%2F%00/../../CON%20.txt",
+    "file:///tmp/" + "a/bbb/cccc/ddddd/eeeeee/ffffff/ggggggg.rbl"
+  ]
+  for each candidate in adversarial
+    set res to rb_lsp_diag.is_valid_uri_with_work(candidate)
+    set est to rb_lsp_diag.uri_scan_work_estimate(candidate)
+    expect res.work >= 1 to be yes
+    expect res.work <= est to be yes
+    expect res.work <= max_work to be yes
+    expect res.valid to be rb_lsp_diag.is_valid_uri(candidate)
+    set san to rb_lsp_diag.sanitize_uri_with_work(candidate)
+    expect san.work <= max_work to be yes
+  end
+
+  // Device-segment work is charged byte-by-byte, not a constant 1.
+  set short_seg_work to rb_lsp_diag.is_windows_device_segment_work("abc").work
+  set long_seg_work to rb_lsp_diag.is_windows_device_segment_work("a" + "bcdefghij" + "klmnopqrst" + "uvwxyz").work
+  expect long_seg_work > short_seg_work to be yes
+  expect long_seg_work >= length("abcdefghijklmnopqrstuvwxyz") to be yes
+  expect rb_lsp_diag.is_windows_device_segment_work("CON").result to be yes
+  expect rb_lsp_diag.is_windows_device_segment_work("CON%20.txt").result to be yes
+  expect rb_lsp_diag.is_windows_device_segment_work("a%2Fb").result to be yes
+  expect rb_lsp_diag.is_windows_device_segment_work("console").result to be no
+  // Over-cap direct segment fails closed without scanning its whole body.
+  set huge_seg to "a"
+  while length(huge_seg) < max_len + 1 and length(huge_seg) <= 8192
+    set huge_seg to huge_seg + "a"
+  end
+  expect length(huge_seg) > max_len to be yes
+  set huge_res to rb_lsp_diag.is_windows_device_segment_work(huge_seg)
+  expect huge_res.result to be yes
+  expect huge_res.work <= 2 to be yes
+end
+
+test "ide-002 closure: unicode audits are interval-only, bounded, and fail closed (no scalar DoS)"
+  import rb_lsp_diag
+
+  // Empty expected ranges must not trigger scalar walk; it is a bounded
+  // interval comparison that reports the symmetric difference.
+  set empty_nfkc to rb_lsp_diag.nfkc_unsafe_codepoint_audit([])
+  expect empty_nfkc.scalars_checked to be 0
+  expect empty_nfkc.mismatches >= 0 to be yes
+  expect empty_nfkc.ok to be no
+
+  set full_nfkc to rb_lsp_diag.nfkc_unsafe_codepoint_audit(rb_lsp_diag.nfkc_unsafe_codepoint_ranges())
+  expect full_nfkc.ok to be yes
+  expect full_nfkc.mismatches to be 0
+  expect full_nfkc.scalars_checked to be 0
+  expect full_nfkc.scalars_covered to be 1114112
+
+  // Malformed/oversized inputs fail closed without scanning.
+  set bad_nfkc_inputs to [nothing, 1, "x", [[1]], [[-1, 0]], [[0, 1114112]], [[2, 1]], [[0, 1], [1, 2]]]
+  for each bad in bad_nfkc_inputs
+    set bad_res to rb_lsp_diag.nfkc_unsafe_codepoint_audit(bad)
+    expect bad_res.ok to be no
+    expect bad_res.mismatches to be -1
+    expect bad_res.scalars_checked to be 0
+  end
+  // Oversized range list fails closed.
+  set huge to []
+  set hi to 0
+  while hi < 1025
+    append("huge", [hi * 2, hi * 2])
+    set hi to hi + 1
+  end
+  set huge_res to rb_lsp_diag.nfkc_unsafe_codepoint_audit(huge)
+  expect huge_res.ok to be no
+  expect huge_res.scalars_checked to be 0
+
+  // Word audit same contract.
+  set empty_word to rb_lsp_diag.unicode_word_codepoint_audit([])
+  expect empty_word.scalars_checked to be 0
+  expect empty_word.ok to be no
+  set full_word to rb_lsp_diag.unicode_word_codepoint_audit(rb_lsp_diag.unicode_word_codepoint_ranges())
+  expect full_word.ok to be yes
+  expect full_word.mismatches to be 0
+  expect full_word.scalars_checked to be 0
+  expect full_word.scalars_covered to be 1114112
+
+  set bad_word_inputs to [nothing, 1, "x", [[1]], [[-1, 0]], [[0, 1114112]], [[2, 1]], [[0, 1], [1, 2]]]
+  for each bad in bad_word_inputs
+    set bad_res to rb_lsp_diag.unicode_word_codepoint_audit(bad)
+    expect bad_res.ok to be no
+    expect bad_res.mismatches to be -1
+    expect bad_res.scalars_checked to be 0
+  end
+  set huge_w to []
+  set wi to 0
+  while wi < 4097
+    append("huge_w", [wi * 2, wi * 2])
+    set wi to wi + 1
+  end
+  set huge_w_res to rb_lsp_diag.unicode_word_codepoint_audit(huge_w)
+  expect huge_w_res.ok to be no
+  expect huge_w_res.scalars_checked to be 0
+
+  // Interval arithmetic reports exact symmetric-difference mismatches without
+  // falling back to a per-scalar predicate walk.
+  set one_range_nfkc to [[0, 0]]
+  set mismatch_nfkc to rb_lsp_diag.nfkc_unsafe_codepoint_audit(one_range_nfkc)
+  expect mismatch_nfkc.ok to be no
+  expect mismatch_nfkc.scalars_checked to be 0
+  expect mismatch_nfkc.mismatches > 800000 to be yes
+  expect mismatch_nfkc.ranges_checked to be 1
+
+  set one_range_word to [[0, 0]]
+  set mismatch_word to rb_lsp_diag.unicode_word_codepoint_audit(one_range_word)
+  expect mismatch_word.ok to be no
+  expect mismatch_word.scalars_checked to be 0
+  expect mismatch_word.mismatches > 100000 to be yes
+  expect mismatch_word.ranges_checked to be 1
+
+  // Non-finite, fractional, negative, out-of-domain, overlapping, and
+  // unsorted range bounds all fail closed with scalar work zero.
+  set bad_bounds to [
+    [[0, 1.5]], [[0.5, 1]], [[0, 9007199254740992]],
+    [[0, "1"]], [[nothing, 1]], [[0, 1], [2, 3], [3, 4]],
+    [[0, 1], [3, 4], [1, 2]], [[1114111, 1114112]], [[-1, 5]]
+  ]
+  for each bad_bounds_item in bad_bounds
+    set nfkc_bad to rb_lsp_diag.nfkc_unsafe_codepoint_audit(bad_bounds_item)
+    expect nfkc_bad.ok to be no
+    expect nfkc_bad.mismatches to be -1
+    expect nfkc_bad.scalars_checked to be 0
+    expect nfkc_bad.ranges_checked to be 0
+    set word_bad to rb_lsp_diag.unicode_word_codepoint_audit(bad_bounds_item)
+    expect word_bad.ok to be no
+    expect word_bad.mismatches to be -1
+    expect word_bad.scalars_checked to be 0
+    expect word_bad.ranges_checked to be 0
+  end
+
+  // Oversized word range lists fail closed before any table traversal.
+  set huge_w2 to []
+  set wi2 to 0
+  while wi2 < 4097
+    append("huge_w2", [wi2 * 2, wi2 * 2])
+    set wi2 to wi2 + 1
+  end
+  set huge_w2_res to rb_lsp_diag.unicode_word_codepoint_audit(huge_w2)
+  expect huge_w2_res.ok to be no
+  expect huge_w2_res.mismatches to be -1
+  expect huge_w2_res.scalars_checked to be 0
+end
